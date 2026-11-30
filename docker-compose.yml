@@ -1,0 +1,19 @@
+services:
+  kira-disk:
+    build: .
+    container_name: kira-disk
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - PORT=3000
+      - HOST=0.0.0.0
+      - STORAGE_DIR=/data/storage
+      # Укажите "auto", чтобы автоматически использовать весь объём примонтированного диска,
+      # либо нужное число в ГБ (например, 2048 = 2 ТБ, 4096 = 4 ТБ)
+      - STORAGE_QUOTA_GB=auto
+      # Задайте пароль (или настройте позже прямо в веб-интерфейсе)
+      - AUTH_PASSWORD=
+    volumes:
+      # Замените ./storage на путь к вашему большому диску (например, /mnt/hdd4tb/kira-disk или D:/KiraDisk)
+      - ./storage:/data/storage
