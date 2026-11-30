@@ -1,0 +1,10 @@
+node_modules/
+client/node_modules/
+client/dist/
+storage/
+.env
+*.log
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

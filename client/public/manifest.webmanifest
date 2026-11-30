@@ -1,0 +1,17 @@
+{
+  "name": "Kira Диск — Личное облако",
+  "short_name": "Kira Диск",
+  "description": "Персональное облачное хранилище в стиле Яндекс Диска для телефона и компьютера",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#121418",
+  "theme_color": "#FFDB4D",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='120' fill='%23FFDB4D'/%3E%3Cpath d='M144 320c-35 0-64-27-64-61 0-30 22-55 53-60 11-42 50-71 96-71 51 0 94 38 101 86 31 4 54 31 54 62 0 33-27 60-61 60H144v-16z' fill='%2318181b'/%3E%3C/svg%3E",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
