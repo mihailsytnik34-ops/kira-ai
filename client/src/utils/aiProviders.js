@@ -1,3 +1,5 @@
+import { getKiraMemory } from './organizerStore';
+
 export const AI_PROVIDERS = [
   {
     id: 'groq',
@@ -223,29 +225,41 @@ export async function fetchLiveGroqModels(apiKey) {
 
 function buildSystemInstruction({ personaId, diskContext }) {
   const persona = AI_PERSONAS.find((p) => p.id === personaId) || AI_PERSONAS[0];
-  return `${persona.prompt}
+  const memList = getKiraMemory();
+  const memoryBlock = memList.length
+    ? `\nДолгосрочная память о пользователе (учитывай естественно в общении):\n${memList
+        .slice(0, 30)
+        .map((m) => `- ${m.text}`)
+        .join('\n')}\n`
+    : '';
 
+  return `${persona.prompt}
+${memoryBlock}
 Контекст личного диска пользователя (используй, если речь идёт о файлах):
 ${diskContext}
 
-Возможность действий с Диском:
-Если пользователь прямо просит СОЗДАТЬ файл/заметку/список дел на Диске или СОЗДАТЬ папку, ты можешь добавить в самый конец ответа специальный блок (пользователь его не увидит, приложение выполнит его автоматически):
-[[KIRA_ACTION:{"type":"create_file","name":"Название.md","content":"Содержимое файла..."}]]
-или
-[[KIRA_ACTION:{"type":"create_folder","name":"Название папки"}]]
-Используй этот блок ТОЛЬКО когда пользователь действительно просит создать или сохранить файл/папку на Диске.`;
+Возможность действий в приложении Kira Диск:
+Когда пользователь просит выполнить действие, можешь добавить в самый конец ответа один или несколько блоков (пользователь их не увидит, приложение выполнит автоматически):
+- Создать файл/заметку: [[KIRA_ACTION:{"type":"create_file","name":"Название.md","content":"Содержимое..."}]]
+- Создать папку: [[KIRA_ACTION:{"type":"create_folder","name":"Название папки"}]]
+- Добавить задачу в планировщик: [[KIRA_ACTION:{"type":"add_task","title":"Оплатить интернет","dueDate":"2026-12-01","priority":"normal"}]]
+- Записать трату или доход в финансы (категории: food, transport, home, fun, health, shopping, income, other): [[KIRA_ACTION:{"type":"add_expense","amount":1200,"category":"food","title":"Продукты","type":"expense"}]]
+- Запомнить важный факт о пользователе надолго (если он просит запомнить или сообщает важное о себе): [[KIRA_ACTION:{"type":"remember","fact":"Краткий факт"}]]
+Используй эти блоки только когда это уместно.`;
 }
 
 export function extractActionFromReply(text) {
-  const match = text.match(/\[\[KIRA_ACTION:(\{[\s\S]*?\})\]\]/);
-  if (!match) return { cleanText: text, action: null };
-  const cleanText = text.replace(match[0], '').trim();
-  try {
-    const action = JSON.parse(match[1]);
-    return { cleanText, action };
-  } catch {
-    return { cleanText, action: null };
+  const regex = /\[\[KIRA_ACTION:(\{[\s\S]*?\})\]\]/g;
+  const actions = [];
+  let cleanText = text;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    cleanText = cleanText.replace(match[0], '');
+    try {
+      actions.push(JSON.parse(match[1]));
+    } catch {}
   }
+  return { cleanText: cleanText.trim(), action: actions[0] || null, actions };
 }
 
 async function sendOpenAiCompatibleRequest({ endpoint, headers, model, provider, messages }) {
@@ -445,3 +459,100 @@ export async function callAiProvider({
   if (!reply) throw new Error('Модель вернула пустой ответ.');
   return reply;
 }
+
+// ==================== Groq Whisper Large v3 Voice Transcription ====================
+export async function transcribeWithGroqWhisper(audioBlob, apiKeyOverride = '') {
+  const cfg = loadAiConfig();
+  const key = sanitizeApiKey(apiKeyOverride || (cfg.provider === 'groq' ? cfg.apiKey : ''));
+  if (!key || !key.startsWith('gsk_')) {
+    throw new Error('Для расшифровки через Whisper нужен бесплатный ключ Groq (начинается с gsk_...) в настройках Kira AI.');
+  }
+
+  const ext = audioBlob.type?.includes('mp4') ? 'm4a' : audioBlob.type?.includes('ogg') ? 'ogg' : 'webm';
+  const tryModel = async (modelName) => {
+    const fd = new FormData();
+    fd.append('file', new File([audioBlob], `voice.${ext}`, { type: audioBlob.type || 'audio/webm' }));
+    fd.append('model', modelName);
+    fd.append('language', 'ru');
+    fd.append('response_format', 'json');
+
+    const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}` },
+      body: fd
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      const msg = err?.error?.message || `HTTP ${resp.status}`;
+      const e = new Error(msg);
+      e.status = resp.status;
+      throw e;
+    }
+    const data = await resp.json();
+    return String(data?.text || '').trim();
+  };
+
+  try {
+    return await tryModel('whisper-large-v3-turbo');
+  } catch (err) {
+    if (err.status === 404 || err.status === 400) {
+      return await tryModel('whisper-large-v3');
+    }
+    throw err;
+  }
+}
+
+// ==================== Quick AI Editor Actions ====================
+const EDITOR_PROMPTS = {
+  fix: 'Исправь орфографические, пунктуационные и стилистические ошибки в тексте ниже. Верни ТОЛЬКО исправленный текст без лишних комментариев.',
+  shorter: 'Сократи текст ниже, оставив главную суть и структуру. Верни ТОЛЬКО готовый сокращённый текст без вступлений.',
+  translate: 'Если текст на русском — переведи на естественный английский. Если на английском (или другом языке) — переведи на естественный русский. Верни ТОЛЬКО перевод.',
+  checklist: 'Преврати текст ниже в аккуратный Markdown чек-лист формата "- [ ] Пункт". Верни ТОЛЬКО готовый чек-лист.',
+  continue: 'Органично продолжи и дополни текст ниже в том же стиле (1–2 абзаца). Верни ВЕСЬ текст целиком (исходный + продолжение).'
+};
+
+export async function runQuickTextAiAction({ mode, text, config: customCfg }) {
+  const cfg = customCfg || loadAiConfig();
+  const prompt = EDITOR_PROMPTS[mode];
+  if (!prompt) throw new Error('Неизвестное действие');
+  const reply = await callAiProvider({
+    config: cfg,
+    history: [],
+    userMessage: `${prompt}\n\n---\n${text.slice(0, 12000)}`,
+    diskContext: 'Редактор документа'
+  });
+  return reply.trim();
+}
+
+// ==================== Smart Disk Auto-Organizer ====================
+export function buildLocalOrganizationPlan(items) {
+  const files = (items || []).filter((i) => i.type === 'file');
+  const groups = {
+    'Фото и видео': { color: '#F59E0B', tag: 'Медиа', ids: [] },
+    'Музыка и аудио': { color: '#EC4899', tag: 'Аудио', ids: [] },
+    'Документы и заметки': { color: '#3B82F6', tag: 'Документы', ids: [] },
+    'Архивы': { color: '#8B5CF6', tag: 'Архив', ids: [] },
+    'Код и данные': { color: '#10B981', tag: 'Код', ids: [] },
+    'Разное': { color: '#64748B', tag: 'Файлы', ids: [] }
+  };
+
+  for (const f of files) {
+    if (f.category === 'image' || f.category === 'video') groups['Фото и видео'].ids.push(f.id);
+    else if (f.category === 'audio') groups['Музыка и аудио'].ids.push(f.id);
+    else if (f.category === 'archive') groups['Архивы'].ids.push(f.id);
+    else if (f.category === 'code') groups['Код и данные'].ids.push(f.id);
+    else if (f.category === 'document') groups['Документы и заметки'].ids.push(f.id);
+    else groups['Разное'].ids.push(f.id);
+  }
+
+  return Object.entries(groups)
+    .filter(([, g]) => g.ids.length > 0)
+    .map(([folderName, g]) => ({
+      folderName,
+      color: g.color,
+      tag: g.tag,
+      fileIds: g.ids,
+      fileNames: g.ids.map((id) => files.find((f) => f.id === id)?.name || id)
+    }));
+}
+

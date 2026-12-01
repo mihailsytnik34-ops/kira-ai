@@ -99,7 +99,7 @@ export function AudioPlayerBar({ track, playlist, onSelectTrack, onClose }) {
   };
 
   return (
-    <div className="fixed bottom-0 inset-x-0 z-30 bg-zinc-950/95 backdrop-blur-lg border-t border-white/10 text-white px-3 sm:px-6 py-2.5 shadow-2xl">
+    <div className="fixed bottom-[62px] md:bottom-0 inset-x-0 z-30 bg-zinc-950/95 backdrop-blur-lg border-t border-white/10 text-white px-3 sm:px-6 py-2.5 shadow-2xl">
       <audio
         ref={audioRef}
         onPlay={() => setPlaying(true)}

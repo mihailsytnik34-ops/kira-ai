@@ -32,6 +32,14 @@ import { KiraAssistant } from './components/KiraAssistant';
 import { AudioPlayerBar } from './components/AudioPlayerBar';
 import { VaultGate } from './components/VaultGate';
 import { TagsColorModal } from './components/TagsColorModal';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { OrganizerView } from './components/OrganizerView';
+import { PasswordVault } from './components/PasswordVault';
+import { PhotoEditorModal } from './components/PhotoEditorModal';
+import { DocScannerModal } from './components/DocScannerModal';
+import { SketchModal } from './components/SketchModal';
+import { VoiceRecorderModal } from './components/VoiceRecorderModal';
+import { QrModal } from './components/QrModal';
 import { consumeKeyFromUrlHash } from './utils/aiProviders';
 
 const VIEW_TITLES = {
@@ -39,6 +47,7 @@ const VIEW_TITLES = {
   recent: 'Последние',
   photos: 'Фото и видео',
   music: 'Музыка',
+  organizer: 'Органайзер и инструменты',
   starred: 'Избранное',
   vault: 'Скрытый Сейф',
   shared: 'Общий доступ',
@@ -152,7 +161,15 @@ function DiskWorkspace() {
   const [infoItem, setInfoItem] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [kiraOpen, setKiraOpen] = useState(false);
+  const [kiraInitialPrompt, setKiraInitialPrompt] = useState('');
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [vaultDecoyMode, setVaultDecoyMode] = useState(false);
+  const [vaultSubTab, setVaultSubTab] = useState('files'); // files | passwords
+  const [photoEditTarget, setPhotoEditTarget] = useState(null); // { item, url }
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [sketchOpen, setSketchOpen] = useState(false);
+  const [recorderOpen, setRecorderOpen] = useState(false);
+  const [qrData, setQrData] = useState(null); // { text, title }
   const [tagsItem, setTagsItem] = useState(null);
   const [activeAudioTrack, setActiveAudioTrack] = useState(null);
   const [audioPlaylist, setAudioPlaylist] = useState([]);
@@ -208,6 +225,10 @@ function DiskWorkspace() {
 
   const fetchFiles = useCallback(async () => {
     if (!authenticated) return;
+    if (activeView === 'organizer') {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await api.listFiles({
@@ -676,6 +697,9 @@ function DiskWorkspace() {
         onUploadFolderClick={() => folderInputRef.current?.click()}
         onCreateFolderClick={() => setCreateModal({ mode: 'folder' })}
         onCreateDocClick={() => setCreateModal({ mode: 'doc' })}
+        onOpenRecorder={() => setRecorderOpen(true)}
+        onOpenScanner={() => setScannerOpen(true)}
+        onOpenSketch={() => setSketchOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenKiraAI={() => setKiraOpen(true)}
         mobileOpen={mobileMenuOpen}
@@ -790,13 +814,36 @@ function DiskWorkspace() {
             </div>
 
             {isVaultView && vaultUnlocked && (
-              <button
-                onClick={() => setVaultUnlocked(false)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-white text-xs font-semibold transition"
-              >
-                <Lock className="w-3.5 h-3.5 text-yd-yellow" />
-                Закрыть Сейф
-              </button>
+              <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1 bg-zinc-100 dark:bg-zinc-800 p-1 rounded-xl text-xs">
+                  <button
+                    onClick={() => setVaultSubTab('files')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold transition ${
+                      vaultSubTab === 'files' ? 'bg-yd-yellow text-zinc-900' : 'text-zinc-500'
+                    }`}
+                  >
+                    Файлы Сейфа
+                  </button>
+                  <button
+                    onClick={() => setVaultSubTab('passwords')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold transition ${
+                      vaultSubTab === 'passwords' ? 'bg-yd-yellow text-zinc-900' : 'text-zinc-500'
+                    }`}
+                  >
+                    Пароли и карты
+                  </button>
+                </div>
+                <button
+                  onClick={() => {
+                    setVaultUnlocked(false);
+                    setVaultDecoyMode(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-white text-xs font-semibold transition"
+                >
+                  <Lock className="w-3.5 h-3.5 text-yd-yellow" />
+                  Закрыть Сейф
+                </button>
+              </div>
             )}
 
             {isTrashView && items.length > 0 && (
@@ -811,7 +858,7 @@ function DiskWorkspace() {
           </div>
 
           {/* Floating multi-select action bar */}
-          {(!isVaultView || vaultUnlocked) && (
+          {activeView !== 'organizer' && (!isVaultView || (vaultUnlocked && vaultSubTab === 'files' && !vaultDecoyMode)) && (
             <SelectionBar
               selectedItems={selectedItems}
               totalCount={items.length}
@@ -834,22 +881,39 @@ function DiskWorkspace() {
             />
           )}
 
-          {/* Main file list / grid / photo gallery / vault gate / empty state */}
-          {isVaultView && !vaultUnlocked ? (
+          {/* Main content: Organizer / Vault Gate / Password Vault / Files / Photos */}
+          {activeView === 'organizer' ? (
+            <div className="p-4 lg:px-6">
+              <OrganizerView
+                onOpenRecorder={() => setRecorderOpen(true)}
+                onOpenScanner={() => setScannerOpen(true)}
+                onOpenSketch={() => setSketchOpen(true)}
+                onOpenQr={(text, title) => setQrData({ text, title })}
+              />
+            </div>
+          ) : isVaultView && !vaultUnlocked ? (
             <VaultGate
               hasVaultPin={settings?.hasVaultPin}
-              onUnlocked={() => setVaultUnlocked(true)}
+              onUnlocked={(opts) => {
+                setVaultUnlocked(true);
+                setVaultDecoyMode(Boolean(opts?.decoy));
+                setVaultSubTab('files');
+              }}
               onPinCreated={(newSettings) => {
                 setSettings(newSettings);
                 showToast('PIN-код Сейфа создан');
               }}
             />
+          ) : isVaultView && vaultSubTab === 'passwords' ? (
+            <div className="p-4 lg:px-6 max-w-4xl">
+              <PasswordVault decoyMode={vaultDecoyMode} />
+            </div>
           ) : loading ? (
             <div className="flex flex-col items-center justify-center py-24 text-zinc-400 gap-3">
               <Loader2 className="w-7 h-7 animate-spin text-amber-500" />
               <span className="text-sm">Загрузка файлов...</span>
             </div>
-          ) : items.length === 0 ? (
+          ) : (isVaultView && vaultDecoyMode) || items.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-24 px-6 text-center">
               <div className="w-20 h-20 rounded-3xl bg-zinc-100 dark:bg-yd-darkCard flex items-center justify-center mb-4">
                 <UploadCloud className="w-10 h-10 text-zinc-400" />
@@ -859,6 +923,8 @@ function DiskWorkspace() {
                   ? 'Ничего не найдено'
                   : isTrashView
                   ? 'Корзина пуста'
+                  : isVaultView
+                  ? 'В Сейфе пока нет файлов'
                   : activeView === 'starred'
                   ? 'В избранном пока пусто'
                   : activeView === 'shared'
@@ -872,7 +938,7 @@ function DiskWorkspace() {
                   ? 'Удалённые файлы будут храниться здесь, пока вы не очистите корзину.'
                   : 'Перетащите файлы или целую папку прямо в это окно либо нажмите «Загрузить».'}
               </p>
-              {!isTrashView && !search && (
+              {!isTrashView && !search && !isVaultView && (
                 <div className="flex items-center gap-2.5">
                   <button
                     onClick={() => fileInputRef.current?.click()}
@@ -900,6 +966,7 @@ function DiskWorkspace() {
               onSelect={handleSelectItem}
               onOpen={handleOpenItem}
               onContextMenu={(e, item) => setContextMenu({ item, x: e.clientX, y: e.clientY })}
+              onEditPhoto={(item, url) => setPhotoEditTarget({ item, url })}
             />
           ) : displayMode === 'grid' ? (
             <FileGrid
@@ -927,6 +994,13 @@ function DiskWorkspace() {
             />
           )}
         </main>
+
+        {/* Native-like mobile bottom navigation */}
+        <MobileBottomNav
+          activeView={activeView}
+          onSelectView={handleSelectView}
+          onOpenKiraAI={() => setKiraOpen(true)}
+        />
       </div>
 
       {/* Full-screen Drag & Drop overlay */}
@@ -976,6 +1050,20 @@ function DiskWorkspace() {
             setPreviewItem(updated);
             refreshAll();
           }}
+          onEditPhoto={(item, url) => {
+            setPreviewItem(null);
+            setPhotoEditTarget({ item, url });
+          }}
+          onExtractZip={async (folderName, files) => {
+            const parent = activeView === 'files' ? currentFolderId : null;
+            const created = await api.createFolder(folderName, parent);
+            for (const f of files) {
+              await api.uploadFileChunked(f, { parentId: created.item.id });
+            }
+            refreshAll();
+            showToast(`Архив распакован в папку «${folderName}»`);
+          }}
+          onOpenQr={(text, title) => setQrData({ text, title })}
         />
       )}
 
@@ -1080,6 +1168,9 @@ function DiskWorkspace() {
         onClose={() => setKiraOpen(false)}
         storage={storage}
         items={items}
+        currentFolderId={activeView === 'files' ? currentFolderId : null}
+        initialPrompt={kiraInitialPrompt}
+        onClearInitialPrompt={() => setKiraInitialPrompt('')}
         onOpenItem={(item) => handleOpenItem(item)}
         onCreateNote={async (name, content) => {
           const parent = activeView === 'files' ? currentFolderId : null;
@@ -1092,6 +1183,74 @@ function DiskWorkspace() {
           return res.item;
         }}
         onRefresh={refreshAll}
+      />
+
+      {/* Photo Editor Modal */}
+      <PhotoEditorModal
+        open={Boolean(photoEditTarget)}
+        item={photoEditTarget?.item}
+        imageUrl={photoEditTarget?.url}
+        onClose={() => setPhotoEditTarget(null)}
+        onSaveFile={async (file) => {
+          const parent = activeView === 'files' ? currentFolderId : null;
+          await api.uploadFileChunked(file, { parentId: parent });
+          refreshAll();
+          showToast(`Сохранено: ${file.name}`);
+        }}
+      />
+
+      {/* Document Scanner Modal */}
+      <DocScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onSaveFile={async (file) => {
+          const parent = activeView === 'files' ? currentFolderId : null;
+          await api.uploadFileChunked(file, { parentId: parent });
+          refreshAll();
+          showToast(`Скан сохранён: ${file.name}`);
+        }}
+      />
+
+      {/* Drawing / Sketch Modal */}
+      <SketchModal
+        open={sketchOpen}
+        onClose={() => setSketchOpen(false)}
+        onSaveFile={async (file) => {
+          const parent = activeView === 'files' ? currentFolderId : null;
+          await api.uploadFileChunked(file, { parentId: parent });
+          refreshAll();
+          showToast(`Набросок сохранён: ${file.name}`);
+        }}
+      />
+
+      {/* Whisper Voice Recorder Modal */}
+      <VoiceRecorderModal
+        open={recorderOpen}
+        onClose={() => setRecorderOpen(false)}
+        onSaveAudioFile={async (file) => {
+          const parent = activeView === 'files' ? currentFolderId : null;
+          await api.uploadFileChunked(file, { parentId: parent });
+          refreshAll();
+          showToast(`Запись сохранена: ${file.name}`);
+        }}
+        onSaveTranscriptNote={async (name, content) => {
+          const parent = activeView === 'files' ? currentFolderId : null;
+          await api.createTextFile(name, parent, content);
+          refreshAll();
+          showToast(`Расшифровка сохранена: ${name}`);
+        }}
+        onSendToKira={(promptText) => {
+          setKiraInitialPrompt(promptText);
+          setKiraOpen(true);
+        }}
+      />
+
+      {/* QR Quick Transfer Modal */}
+      <QrModal
+        open={Boolean(qrData)}
+        initialText={qrData?.text || ''}
+        title={qrData?.title || 'Быстрый QR-перенос'}
+        onClose={() => setQrData(null)}
       />
 
       {/* Persistent Background Audio Player */}

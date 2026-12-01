@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Shield, Lock, Fingerprint, ArrowRight } from 'lucide-react';
 import { api } from '../api';
 import { isBiometricsSupported, isBiometricsRegistered, verifyBiometrics } from '../utils/biometrics';
+import { verifyDecoyPin } from '../utils/organizerStore';
 
 export function VaultGate({ hasVaultPin, onUnlocked, onPinCreated }) {
   const [pin, setPin] = useState('');
@@ -26,10 +27,19 @@ export function VaultGate({ hasVaultPin, onUnlocked, onPinCreated }) {
         if (pin !== confirmPin) throw new Error('PIN-коды не совпадают');
         const res = await api.setupVaultPin(pin);
         onPinCreated(res.settings);
-        onUnlocked();
+        onUnlocked({ decoy: false });
       } else {
-        await api.verifyVaultPin(pin);
-        onUnlocked();
+        try {
+          await api.verifyVaultPin(pin);
+          onUnlocked({ decoy: false });
+        } catch (realErr) {
+          const isDecoy = await verifyDecoyPin(pin);
+          if (isDecoy) {
+            onUnlocked({ decoy: true });
+          } else {
+            throw realErr;
+          }
+        }
       }
     } catch (err) {
       setError(err.message);
