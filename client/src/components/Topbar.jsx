@@ -10,7 +10,8 @@ import {
   Menu,
   Settings,
   Lock,
-  LogOut
+  LogOut,
+  Sparkles
 } from 'lucide-react';
 
 const FILTER_CHIPS = [
@@ -43,6 +44,7 @@ export function Topbar({
   onToggleDark,
   onOpenMobileMenu,
   onOpenSettings,
+  onOpenKiraAI,
   hasPassword,
   onLogout,
   activeView
@@ -132,6 +134,16 @@ export function Topbar({
               </button>
             </div>
           )}
+
+          {/* Quick Kira AI button (1-tap on mobile & desktop) */}
+          <button
+            onClick={onOpenKiraAI}
+            title="Открыть Kira AI"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-yd-yellow dark:hover:bg-yd-yellowHover text-white dark:text-zinc-900 text-xs font-semibold transition shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-yd-yellow dark:text-zinc-900" />
+            <span className="hidden xs:inline sm:inline">Kira AI</span>
+          </button>
 
           {/* Theme toggle */}
           <button

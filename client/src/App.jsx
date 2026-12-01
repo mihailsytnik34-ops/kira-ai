@@ -692,6 +692,7 @@ function DiskWorkspace() {
           onToggleDark={() => setDarkMode((v) => !v)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
+          onOpenKiraAI={() => setKiraOpen(true)}
           hasPassword={settings?.hasPassword}
           onLogout={handleLogout}
           activeView={activeView}
@@ -1074,6 +1075,11 @@ function DiskWorkspace() {
         onCreateNote={async (name, content) => {
           const parent = activeView === 'files' ? currentFolderId : null;
           const res = await api.createTextFile(name, parent, content);
+          return res.item;
+        }}
+        onCreateFolder={async (name) => {
+          const parent = activeView === 'files' ? currentFolderId : null;
+          const res = await api.createFolder(name, parent);
           return res.item;
         }}
         onRefresh={refreshAll}
