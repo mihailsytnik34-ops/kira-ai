@@ -33,7 +33,8 @@ import {
   saveAiConfig,
   callAiProvider,
   extractActionFromReply,
-  detectProviderFromKey
+  detectProviderFromKey,
+  fetchLiveGroqModels
 } from '../utils/aiProviders';
 
 const CHATS_STORAGE_KEY = 'kira_ai_chats_v1';
@@ -167,6 +168,7 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
   const [thinking, setThinking] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [showKey, setShowKey] = useState(false);
+  const [liveGroqModels, setLiveGroqModels] = useState([]);
   const [chatsMenuOpen, setChatsMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerFiles, setPickerFiles] = useState([]);
@@ -201,6 +203,16 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
       setListening(false);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (open && configOpen && config.provider === 'groq' && (config.apiKey || '').trim().length > 20) {
+      fetchLiveGroqModels(config.apiKey)
+        .then((list) => {
+          if (list.length) setLiveGroqModels(list);
+        })
+        .catch(() => {});
+    }
+  }, [open, configOpen, config.provider, config.apiKey]);
 
   const updateActiveMessages = useCallback(
     (updater, maybeTitle) => {
@@ -247,7 +259,11 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
         config,
         history: [],
         userMessage: 'Ответь одним коротким предложением: Привет, я Кира, всё работает!',
-        diskContext: 'Тест связи'
+        diskContext: 'Тест связи',
+        onModelAutoUpdated: (newModel, list) => {
+          setConfig((prev) => ({ ...prev, model: newModel }));
+          if (list?.length) setLiveGroqModels(list);
+        }
       });
       setTestStatus({ ok: true, msg: `✓ Работает! Ответ: «${reply.slice(0, 70)}»` });
     } catch (err) {
@@ -418,7 +434,11 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
           config: nextCfg,
           history: [],
           userMessage: 'Поздоровайся по-живому одним коротким предложением и скажи, что ты подключена и готова общаться на любые темы.',
-          diskContext: buildDiskContextString()
+          diskContext: buildDiskContextString(),
+          onModelAutoUpdated: (newModel, list) => {
+            setConfig((prev) => ({ ...prev, model: newModel }));
+            if (list?.length) setLiveGroqModels(list);
+          }
         });
         updateActiveMessages((prev) => [
           ...prev,
@@ -463,7 +483,11 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
           history: prevHistory,
           userMessage: q,
           attachment: currentAttach,
-          diskContext: buildDiskContextString()
+          diskContext: buildDiskContextString(),
+          onModelAutoUpdated: (newModel, list) => {
+            setConfig((prev) => ({ ...prev, model: newModel }));
+            if (list?.length) setLiveGroqModels(list);
+          }
         });
 
         const { cleanText, action } = extractActionFromReply(rawReply);
@@ -749,7 +773,10 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
                   onChange={(e) => setConfig({ ...config, model: e.target.value })}
                   className="w-full px-3 py-2 text-xs rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
                 >
-                  {currentProvider.models.map((m) => (
+                  {(config.provider === 'groq' && liveGroqModels.length > 0
+                    ? liveGroqModels
+                    : currentProvider.models
+                  ).map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.label}
                     </option>
