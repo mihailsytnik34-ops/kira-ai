@@ -1,55 +1,346 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { X, Sparkles, Send, Key, Loader2, Trash2, Check, FileText, HardDrive } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import {
+  X,
+  Sparkles,
+  Send,
+  Settings2,
+  Loader2,
+  Trash2,
+  Check,
+  FileText,
+  Paperclip,
+  Mic,
+  MicOff,
+  Volume2,
+  VolumeX,
+  Copy,
+  Save,
+  Plus,
+  ExternalLink,
+  Maximize2,
+  Minimize2,
+  MessageSquare,
+  Image as ImageIcon
+} from 'lucide-react';
 import { api } from '../api';
 import { formatBytes, CATEGORY_LABELS } from '../utils/format';
+import {
+  AI_PROVIDERS,
+  AI_PERSONAS,
+  loadAiConfig,
+  saveAiConfig,
+  callAiProvider,
+  extractActionFromReply
+} from '../utils/aiProviders';
 
-const API_KEY_STORAGE = 'kira_openrouter_api_key';
-const MODEL_STORAGE = 'kira_openrouter_model';
+const CHATS_STORAGE_KEY = 'kira_ai_chats_v1';
+
+const WELCOME_MSG = {
+  role: 'assistant',
+  text:
+    'Привет! Я **Кира (Kira AI)** — твой личный ИИ-помощник.\n\n' +
+    'Могу **общаться на любые темы** (советы, идеи, код, учёба, тексты, переводы), слушать тебя **голосом** 🎤, анализировать **файлы и фото с твоего Диска** 📎 и сама сохранять заметки прямо в облако.\n\n' +
+    'Если ключ ещё не подключён — нажми сверху кнопку **«Ключ / ИИ»** (покажу, где за 1 минуту взять бесплатный ключ Groq, Gemini или OpenRouter).'
+};
+
+function createNewChat() {
+  return {
+    id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    title: 'Новый чат',
+    updatedAt: Date.now(),
+    messages: [WELCOME_MSG]
+  };
+}
+
+function loadChats() {
+  try {
+    const raw = localStorage.getItem(CHATS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {}
+  return [createNewChat()];
+}
+
+function speakText(text) {
+  if (!('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const cleaned = String(text || '')
+      .replace(/```[\s\S]*?```/g, ' блок кода ')
+      .replace(/[#*_`⬡▸✓]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1200);
+    if (!cleaned) return;
+    const utter = new SpeechSynthesisUtterance(cleaned);
+    utter.lang = 'ru-RU';
+    utter.rate = 1.04;
+    window.speechSynthesis.speak(utter);
+  } catch {}
+}
+
+function stopSpeaking() {
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {}
+}
+
+// Lightweight safe chat markdown renderer
+function ChatMessageBody({ text }) {
+  const blocks = String(text || '').split(/(```[\s\S]*?```)/g);
+  return (
+    <div className="space-y-2 break-words">
+      {blocks.map((block, bIdx) => {
+        if (block.startsWith('```') && block.endsWith('```')) {
+          const inner = block.slice(3, -3).replace(/^[a-zA-Z0-9_+-]*\n/, '');
+          return (
+            <div key={bIdx} className="relative group/code">
+              <pre className="p-3 rounded-xl bg-zinc-950 text-amber-200 font-mono text-[11.5px] overflow-x-auto border border-white/10">
+                {inner}
+              </pre>
+              <button
+                type="button"
+                onClick={() => navigator.clipboard?.writeText(inner)}
+                className="absolute top-1.5 right-1.5 px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 text-[10px] text-white opacity-0 group-hover/code:opacity-100 transition"
+              >
+                Копировать
+              </button>
+            </div>
+          );
+        }
+
+        const lines = block.split('\n');
+        return (
+          <div key={bIdx} className="space-y-1">
+            {lines.map((line, lIdx) => {
+              if (!line.trim()) return <div key={lIdx} className="h-1" />;
+              const renderParts = (str) =>
+                str.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((p, i) => {
+                  if (p.startsWith('**') && p.endsWith('**')) {
+                    return <strong key={i} className="font-semibold">{p.slice(2, -2)}</strong>;
+                  }
+                  if (p.startsWith('`') && p.endsWith('`')) {
+                    return (
+                      <code key={i} className="px-1 py-0.5 rounded bg-black/15 dark:bg-white/10 font-mono text-[11.5px]">
+                        {p.slice(1, -1)}
+                      </code>
+                    );
+                  }
+                  return p;
+                });
+
+              if (line.startsWith('### ')) {
+                return <div key={lIdx} className="font-bold text-sm pt-1">{renderParts(line.slice(4))}</div>;
+              }
+              if (line.startsWith('## ')) {
+                return <div key={lIdx} className="font-bold text-[15px] pt-1">{renderParts(line.slice(3))}</div>;
+              }
+              if (line.startsWith('# ')) {
+                return <div key={lIdx} className="font-bold text-base pt-1">{renderParts(line.slice(2))}</div>;
+              }
+              return <div key={lIdx}>{renderParts(line)}</div>;
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 const QUICK_PROMPTS = [
+  'Привет! Расскажи, что ты умеешь',
   'Статус диска и место',
-  'Найди самые большие файлы',
   'Найди дубликаты',
-  'Создай список дел'
+  'Создай список дел на завтра'
 ];
 
-export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCreateNote, onRefresh }) {
-  const [messages, setMessages] = useState([
-    {
-      role: 'assistant',
-      text: '⬡ Kira AI на связи.\n▸ Помогу найти файлы, проверить место, найти дубликаты или создать заметку.\n✓ Для ответов нейросети OpenRouter нажми иконку ключа сверху.'
-    }
-  ]);
+export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCreateNote, onCreateFolder, onRefresh }) {
+  const [config, setConfig] = useState(loadAiConfig);
+  const [chats, setChats] = useState(loadChats);
+  const [activeChatId, setActiveChatId] = useState(() => loadChats()[0].id);
   const [input, setInput] = useState('');
   const [thinking, setThinking] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
-  const [apiKey, setApiKey] = useState(() => localStorage.getItem(API_KEY_STORAGE) || '');
-  const [model, setModel] = useState(() => localStorage.getItem(MODEL_STORAGE) || 'google/gemma-2-9b-it:free');
-  const [savedKey, setSavedKey] = useState(false);
+  const [chatsMenuOpen, setChatsMenuOpen] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerFiles, setPickerFiles] = useState([]);
+  const [attachment, setAttachment] = useState(null); // { id, name, kind: 'text'|'image', textContent?, imageBase64?, mimeType? }
+  const [expanded, setExpanded] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [testStatus, setTestStatus] = useState(null); // { ok, msg }
+  const [copiedIdx, setCopiedIdx] = useState(-1);
+
   const endRef = useRef(null);
+  const recognitionRef = useRef(null);
+
+  const activeChat = chats.find((c) => c.id === activeChatId) || chats[0];
+  const messages = activeChat?.messages || [WELCOME_MSG];
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHATS_STORAGE_KEY, JSON.stringify(chats.slice(0, 15)));
+    } catch {}
+  }, [chats]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, thinking]);
+  }, [messages.length, thinking, open]);
+
+  useEffect(() => {
+    if (!open) {
+      stopSpeaking();
+      recognitionRef.current?.stop?.();
+      setListening(false);
+    }
+  }, [open]);
+
+  const updateActiveMessages = useCallback(
+    (updater, maybeTitle) => {
+      setChats((prev) =>
+        prev.map((ch) => {
+          if (ch.id !== activeChat.id) return ch;
+          const nextMsgs = typeof updater === 'function' ? updater(ch.messages) : updater;
+          return {
+            ...ch,
+            title: maybeTitle && ch.title === 'Новый чат' ? maybeTitle.slice(0, 34) : ch.title,
+            updatedAt: Date.now(),
+            messages: nextMsgs
+          };
+        })
+      );
+    },
+    [activeChat?.id]
+  );
 
   if (!open) return null;
 
-  const saveConfig = (e) => {
-    e.preventDefault();
-    localStorage.setItem(API_KEY_STORAGE, apiKey.trim());
-    localStorage.setItem(MODEL_STORAGE, model.trim() || 'google/gemma-2-9b-it:free');
-    setSavedKey(true);
-    setTimeout(() => {
-      setSavedKey(false);
-      setConfigOpen(false);
-    }, 900);
+  const currentProvider = AI_PROVIDERS.find((p) => p.id === config.provider) || AI_PROVIDERS[0];
+  const hasRealAi = config.provider === 'custom' || Boolean((config.apiKey || '').trim());
+
+  const handleProviderChange = (providerId) => {
+    const prov = AI_PROVIDERS.find((p) => p.id === providerId) || AI_PROVIDERS[0];
+    const next = { ...config, provider: prov.id, model: prov.defaultModel };
+    setConfig(next);
+    saveAiConfig(next);
+    setTestStatus(null);
   };
 
-  const handleLocalIntelligence = async (q) => {
+  const handleSaveConfig = (e) => {
+    e?.preventDefault?.();
+    saveAiConfig(config);
+    setTestStatus({ ok: true, msg: 'Настройки сохранены' });
+  };
+
+  const handleTestKey = async () => {
+    saveAiConfig(config);
+    setTestStatus({ ok: null, msg: 'Проверка подключения...' });
+    try {
+      const reply = await callAiProvider({
+        config,
+        history: [],
+        userMessage: 'Ответь одним коротким предложением: Привет, я Кира, всё работает!',
+        diskContext: 'Тест связи'
+      });
+      setTestStatus({ ok: true, msg: `✓ Работает! Ответ: «${reply.slice(0, 70)}»` });
+    } catch (err) {
+      setTestStatus({
+        ok: false,
+        msg: err.message === 'NO_KEY' ? 'Сначала вставьте API-ключ' : err.message
+      });
+    }
+  };
+
+  const openFilePicker = async () => {
+    setPickerOpen((v) => !v);
+    if (!pickerOpen) {
+      try {
+        const res = await api.listFiles({ view: 'recent' });
+        const eligible = (res.items || []).filter(
+          (f) => f.type === 'file' && (f.editable || f.category === 'image')
+        );
+        setPickerFiles(eligible);
+      } catch {}
+    }
+  };
+
+  const handleAttachFile = async (fileItem) => {
+    setPickerOpen(false);
+    try {
+      if (fileItem.editable && fileItem.category !== 'image') {
+        const res = await api.getTextContent(fileItem.id);
+        setAttachment({
+          id: fileItem.id,
+          name: fileItem.name,
+          kind: 'text',
+          textContent: res.content || ''
+        });
+      } else if (fileItem.category === 'image') {
+        const url = await api.resolveFileUrl(fileItem);
+        const resp = await fetch(url);
+        const blob = await resp.blob();
+        const reader = new FileReader();
+        reader.onload = () => {
+          const dataUrl = String(reader.result || '');
+          const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+          setAttachment({
+            id: fileItem.id,
+            name: fileItem.name,
+            kind: 'image',
+            mimeType: blob.type || fileItem.mimeType || 'image/png',
+            imageBase64: base64
+          });
+        };
+        reader.readAsDataURL(blob);
+      }
+    } catch {}
+  };
+
+  const toggleVoiceInput = () => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      updateActiveMessages((prev) => [
+        ...prev,
+        { role: 'assistant', text: 'Голосовой ввод не поддерживается в этом браузере. Попробуйте Chrome на Android или ПК.' }
+      ]);
+      return;
+    }
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const rec = new SR();
+    rec.lang = 'ru-RU';
+    rec.interimResults = true;
+    rec.onresult = (e) => {
+      const transcript = Array.from(e.results)
+        .map((r) => r[0]?.transcript || '')
+        .join('');
+      setInput(transcript);
+    };
+    rec.onend = () => setListening(false);
+    rec.onerror = () => setListening(false);
+    recognitionRef.current = rec;
+    setListening(true);
+    rec.start();
+  };
+
+  const buildDiskContextString = () => {
+    const used = formatBytes(storage?.usedBytes || 0);
+    const quota = formatBytes(storage?.quotaBytes || 0, 0);
+    const list = (items || [])
+      .slice(0, 25)
+      .map((i) => `${i.name} (${i.type === 'folder' ? 'папка' : formatBytes(i.size)})`)
+      .join(', ');
+    return `Занято: ${used} из ${quota}. Файлов: ${storage?.totalFiles || 0}, папок: ${storage?.totalFolders || 0}. Текущая папка содержит: ${list || 'пусто'}.`;
+  };
+
+  const handleLocalOfflineCommand = async (q) => {
     const lower = q.toLowerCase();
 
-    // 1. Storage status
-    if (lower.includes('статус') || lower.includes('мест') || lower.includes('статист') || lower.includes('сколько')) {
+    if (lower.includes('статус') || lower.includes('сколько мест') || lower.includes('свободно мест')) {
       const used = formatBytes(storage?.usedBytes || 0);
       const quota = formatBytes(storage?.quotaBytes || 0, 0);
       const free = formatBytes(Math.max(0, (storage?.quotaBytes || 0) - (storage?.usedBytes || 0)), 0);
@@ -57,177 +348,213 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
         .filter(([, b]) => b > 0)
         .sort((a, b) => b[1] - a[1])
         .slice(0, 4)
-        .map(([k, b]) => `  • ${CATEGORY_LABELS[k] || k}: ${formatBytes(b)}`)
+        .map(([k, b]) => `• ${CATEGORY_LABELS[k] || k}: **${formatBytes(b)}**`)
         .join('\n');
-      return `⬡ СТАТУС KIRA ДИСКА\n▸ Занято: ${used} из ${quota} (свободно ${free})\n▸ Файлов: ${storage?.totalFiles || 0} | Папок: ${storage?.totalFolders || 0}\n${topCats ? topCats + '\n' : ''}✓ Состояние: ОПТИМАЛЬНОЕ`;
+      return `⬡ **Статус Kira Диска**\n▸ Занято: **${used}** из **${quota}** (свободно ${free})\n▸ Файлов: ${storage?.totalFiles || 0} | Папок: ${storage?.totalFolders || 0}\n${topCats ? topCats + '\n' : ''}✓ Состояние: оптимальное`;
     }
 
-    // 2. Largest files
-    if (lower.includes('больш') || lower.includes('крупн') || lower.includes('тяжел')) {
-      const top = (storage?.largestFiles || []).slice(0, 5);
-      if (!top.length) return '⬡ На диске пока нет файлов.';
-      const lines = top.map((f, i) => `▸ ${i + 1}. ${f.name} — ${formatBytes(f.size)}`).join('\n');
-      return `⬡ САМЫЕ КРУПНЫЕ ФАЙЛЫ:\n${lines}\n✓ Можно очистить лишнее в Настройках → Место на диске.`;
-    }
-
-    // 3. Duplicates
-    if (lower.includes('дублик') || lower.includes('повтор') || lower.includes('копи')) {
+    if (lower.includes('дублик')) {
       const res = await api.findDuplicates();
       const groups = res.groups || [];
-      if (!groups.length) return '⬡ Проверка завершена.\n✓ Дубликатов не найдено — диск чистый!';
+      if (!groups.length) return '⬡ Проверка завершена: **дубликатов не найдено** — на диске порядок!';
       const totalWaste = groups.reduce((s, g) => s + g.wastedBytes, 0);
       const lines = groups.slice(0, 5).map((g) => `▸ ${g.name} (${g.items.length} шт., лишних ${formatBytes(g.wastedBytes)})`).join('\n');
-      return `⬡ НАЙДЕНО ДУБЛИКАТОВ: ${groups.length} групп\n${lines}\n▸ Можно освободить: ${formatBytes(totalWaste)}\n✓ Открой «Настройки → Место на диске», чтобы удалить копии в 1 клик.`;
+      return `⬡ Найдено групп дубликатов: **${groups.length}**\n${lines}\n▸ Можно освободить: **${formatBytes(totalWaste)}** (Настройки → Место на диске).`;
     }
 
-    // 4. Create checklist / note
-    if (lower.includes('список дел') || lower.includes('заметк') || lower.includes('создай')) {
+    if (lower.includes('самые больш') || lower.includes('крупные файл')) {
+      const top = (storage?.largestFiles || []).slice(0, 5);
+      if (!top.length) return 'На диске пока нет файлов.';
+      return `⬡ **Самые крупные файлы:**\n` + top.map((f, i) => `${i + 1}. **${f.name}** — ${formatBytes(f.size)}`).join('\n');
+    }
+
+    if (!hasRealAi && (lower.includes('список дел') || lower.startsWith('создай заметк'))) {
       const title = lower.includes('список дел')
         ? `Список дел ${new Date().toLocaleDateString('ru-RU')}.md`
-        : `Заметка Kira ${new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }).replace(':', '-')}.md`;
-      const body = lower.includes('список дел')
-        ? `# Список дел\n\n- [ ] Разобрать загрузки на диске\n- [ ] Настроить Сейф и отпечаток пальца\n- [ ] Сделать зашифрованную резервную копию\n- [x] Запустить личный Kira Диск\n`
-        : `# Новая заметка\n\nЗапрос: ${q}\n\n- [ ] Добавить детали\n`;
+        : `Заметка ${new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }).replace(':', '-')}.md`;
+      const body = `# Список дел\n\n- [ ] Разобрать важные файлы\n- [ ] Подключить бесплатный ИИ-ключ Groq или Gemini\n- [ ] Сделать резервную копию .kiravault\n`;
       const created = await onCreateNote(title, body);
       onRefresh?.();
       return {
-        text: `⬡ Документ создан: «${created.name}»\n✓ Чекбоксы можно отмечать прямо в режиме просмотра!`,
+        text: `Готово! Создала документ **«${created.name}»** с интерактивными галочками.`,
         actionItem: created
       };
-    }
-
-    // 5. Search files on disk
-    if (lower.includes('найд') || lower.includes('поиск') || lower.includes('где ')) {
-      const term = q.replace(/^(найди|поиск|где|покажи)\s+/i, '').trim();
-      if (term) {
-        const res = await api.listFiles({ view: 'files', search: term });
-        const found = res.items || [];
-        if (found.length) {
-          const lines = found.slice(0, 5).map((f) => `▸ ${f.name} (${f.type === 'folder' ? 'Папка' : formatBytes(f.size)})`).join('\n');
-          return {
-            text: `⬡ Найдено по запросу «${term}»: ${found.length}\n${lines}`,
-            actionItem: found[0].type === 'file' ? found[0] : null
-          };
-        }
-        return `⬡ По запросу «${term}» файлов на диске не найдено.`;
-      }
     }
 
     return null;
   };
 
-  const askOpenRouter = async (prompt) => {
-    const key = apiKey.trim();
-    if (!key) return null;
-
-    const filesSummary = (items || [])
-      .slice(0, 20)
-      .map((i) => `${i.name} (${i.type === 'folder' ? 'папка' : formatBytes(i.size)})`)
-      .join(', ');
-
-    const systemPrompt = `Ты — KIRA AI, персональный ИИ-ассистент внутри облачного хранилища Kira Диск.
-Твой стиль: краткий, по делу, как системный администратор. Используй символы ⬡ ▸ ✓.
-Текущее состояние диска: занято ${formatBytes(storage?.usedBytes || 0)} из ${formatBytes(storage?.quotaBytes || 0, 0)}, файлов: ${storage?.totalFiles || 0}.
-Видимые сейчас файлы: ${filesSummary || 'нет'}.
-Отвечай на русском языке, кратко и понятно.`;
-
-    const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${key}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        model: model.trim() || 'google/gemma-2-9b-it:free',
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: prompt }
-        ],
-        max_tokens: 350
-      })
-    });
-
-    if (!resp.ok) {
-      throw new Error(`Ошибка OpenRouter API (${resp.status}). Проверьте API ключ.`);
-    }
-    const data = await resp.json();
-    return data?.choices?.[0]?.message?.content || '⬡ Пустой ответ от модели.';
-  };
-
-  const sendMessage = async (textToSend) => {
-    const q = (textToSend ?? input).trim();
+  const sendMessage = async (textOverride) => {
+    const q = (textOverride ?? input).trim();
     if (!q || thinking) return;
+
+    const currentAttach = attachment;
     setInput('');
-    setMessages((prev) => [...prev, { role: 'user', text: q }]);
+    setAttachment(null);
+    stopSpeaking();
+
+    const displayUserText = currentAttach ? `${q}\n📎 ${currentAttach.name}` : q;
+    const prevHistory = [...messages];
+    updateActiveMessages((prev) => [...prev, { role: 'user', text: displayUserText }], q);
     setThinking(true);
 
     try {
-      const localResp = await handleLocalIntelligence(q);
-      if (localResp) {
-        const msg = typeof localResp === 'string' ? { role: 'assistant', text: localResp } : { role: 'assistant', ...localResp };
-        setMessages((prev) => [...prev, msg]);
-      } else if (apiKey.trim()) {
-        const aiText = await askOpenRouter(q);
-        setMessages((prev) => [...prev, { role: 'assistant', text: aiText }]);
+      // Quick local disk commands when user asks specifically about disk stats/duplicates and didn't attach a file
+      if (!currentAttach && (q.toLowerCase().includes('дублик') || q.toLowerCase().includes('статус диска'))) {
+        const localRes = await handleLocalOfflineCommand(q);
+        if (localRes) {
+          const msgObj = typeof localRes === 'string' ? { role: 'assistant', text: localRes } : { role: 'assistant', ...localRes };
+          updateActiveMessages((prev) => [...prev, msgObj]);
+          if (config.autoSpeak) speakText(msgObj.text);
+          return;
+        }
+      }
+
+      if (hasRealAi) {
+        const rawReply = await callAiProvider({
+          config,
+          history: prevHistory,
+          userMessage: q,
+          attachment: currentAttach,
+          diskContext: buildDiskContextString()
+        });
+
+        const { cleanText, action } = extractActionFromReply(rawReply);
+        let actionItem = null;
+
+        if (action?.type === 'create_file' && action.name) {
+          try {
+            actionItem = await onCreateNote(action.name, action.content || '');
+            onRefresh?.();
+          } catch {}
+        } else if (action?.type === 'create_folder' && action.name && onCreateFolder) {
+          try {
+            actionItem = await onCreateFolder(action.name);
+            onRefresh?.();
+          } catch {}
+        }
+
+        updateActiveMessages((prev) => [...prev, { role: 'assistant', text: cleanText, actionItem }]);
+        if (config.autoSpeak) speakText(cleanText);
       } else {
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: 'assistant',
-            text: '⬡ В автономном режиме я умею:\n▸ «Статус диска» — проверить место\n▸ «Самые большие файлы» / «Найди дубликаты»\n▸ «Найди <название>» — поиск по диску\n▸ «Создай список дел» — создать заметку с чекбоксами\n\nЧтобы общаться с нейросетью на любые темы (как в kira_brain.py), нажми на значок ключа 🔑 сверху и добавь бесплатный ключ OpenRouter.'
-          }
-        ]);
+        const localRes = await handleLocalOfflineCommand(q);
+        if (localRes) {
+          const msgObj = typeof localRes === 'string' ? { role: 'assistant', text: localRes } : { role: 'assistant', ...localRes };
+          updateActiveMessages((prev) => [...prev, msgObj]);
+          if (config.autoSpeak) speakText(msgObj.text);
+        } else {
+          updateActiveMessages((prev) => [
+            ...prev,
+            {
+              role: 'assistant',
+              text:
+                'Чтобы я могла **живо общаться на любые темы** (как полноценная нейросеть), подключи бесплатный API-ключ — это занимает 1 минуту и не требует карты!\n\n' +
+                'Нажми сверху **«Ключ / ИИ»** → выбери **Groq** (рекомендуем, очень быстрый и бесплатный) или **Google Gemini** → перейди по ссылке за ключом и вставь его туда.'
+            }
+          ]);
+          setConfigOpen(true);
+        }
       }
     } catch (err) {
-      setMessages((prev) => [...prev, { role: 'assistant', text: `⬡ Ошибка: ${err.message}` }]);
+      updateActiveMessages((prev) => [
+        ...prev,
+        {
+          role: 'assistant',
+          text: `⚠️ Не получилось получить ответ: ${err.message}\n\nПроверьте ключ или модель в меню **«Ключ / ИИ»** сверху.`
+        }
+      ]);
     } finally {
       setThinking(false);
     }
   };
 
+  const handleSaveReplyToDisk = async (text) => {
+    const title = `Ответ Kira ${new Date().toLocaleDateString('ru-RU')} ${new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }).replace(':', '-')}.md`;
+    const created = await onCreateNote(title, text);
+    onRefresh?.();
+    updateActiveMessages((prev) => [
+      ...prev,
+      { role: 'assistant', text: `Сохранила ответ на Диск: **«${created.name}»**`, actionItem: created }
+    ]);
+  };
+
+  const startNewChat = () => {
+    const nc = createNewChat();
+    setChats((prev) => [nc, ...prev].slice(0, 15));
+    setActiveChatId(nc.id);
+    setChatsMenuOpen(false);
+  };
+
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[2px]" onClick={onClose}>
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md h-full bg-white dark:bg-yd-darkCard border-l border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col"
+        className={`h-full bg-white dark:bg-yd-darkCard border-l border-zinc-200 dark:border-zinc-800 shadow-2xl flex flex-col transition-all duration-200 ${
+          expanded ? 'w-full max-w-4xl' : 'w-full max-w-lg'
+        }`}
       >
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-100 dark:border-zinc-800 bg-zinc-950 text-white">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-yd-yellow text-zinc-900 flex items-center justify-center shadow-sm">
+        <div className="flex items-center justify-between gap-2 px-4 py-3.5 bg-zinc-950 text-white border-b border-white/10">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-yd-yellow text-zinc-900 flex items-center justify-center shrink-0 shadow-sm">
               <Sparkles className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="font-bold text-sm flex items-center gap-1.5">
-                <span>⬡ KIRA AI</span>
-                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/15 text-yd-yellow font-semibold">
-                  {apiKey.trim() ? 'OpenRouter' : 'Локальный'}
+                <span>⬡ Kira AI</span>
+                <span
+                  className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                    hasRealAi
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : 'bg-amber-400/20 text-yd-yellow'
+                  }`}
+                >
+                  {hasRealAi ? currentProvider.name.split(' ')[0] : 'Нужен ключ'}
                 </span>
               </div>
-              <div className="text-[11px] text-zinc-400">Ассистент личного диска</div>
+              <div className="text-[11px] text-zinc-400 truncate">
+                {AI_PERSONAS.find((p) => p.id === config.persona)?.label || 'Живой собеседник'}
+              </div>
             </div>
           </div>
-          <div className="flex items-center gap-1">
+
+          <div className="flex items-center gap-1 shrink-0">
             <button
-              onClick={() => setConfigOpen((v) => !v)}
-              title="Настроить API ключ OpenRouter"
-              className={`p-2 rounded-xl transition ${configOpen ? 'bg-yd-yellow text-zinc-900' : 'text-zinc-300 hover:bg-white/10'}`}
+              onClick={() => {
+                const next = { ...config, autoSpeak: !config.autoSpeak };
+                setConfig(next);
+                saveAiConfig(next);
+                if (!next.autoSpeak) stopSpeaking();
+              }}
+              title={config.autoSpeak ? 'Выключить авто-озвучку' : 'Озвучивать ответы голосом'}
+              className={`p-2 rounded-xl transition ${config.autoSpeak ? 'bg-yd-yellow text-zinc-900' : 'text-zinc-300 hover:bg-white/10'}`}
             >
-              <Key className="w-4 h-4" />
+              {config.autoSpeak ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             </button>
             <button
-              onClick={() =>
-                setMessages([
-                  {
-                    role: 'assistant',
-                    text: '⬡ Чат очищен. Чем помочь с твоим диском?'
-                  }
-                ])
-              }
-              title="Очистить чат"
-              className="p-2 rounded-xl text-zinc-300 hover:bg-white/10 transition"
+              onClick={() => setChatsMenuOpen((v) => !v)}
+              title="История чатов"
+              className={`p-2 rounded-xl transition ${chatsMenuOpen ? 'bg-white/20 text-white' : 'text-zinc-300 hover:bg-white/10'}`}
             >
-              <Trash2 className="w-4 h-4" />
+              <MessageSquare className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => setConfigOpen((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition ${
+                configOpen || !hasRealAi
+                  ? 'bg-yd-yellow text-zinc-900'
+                  : 'bg-white/10 hover:bg-white/20 text-white'
+              }`}
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Ключ / ИИ</span>
+            </button>
+            <button
+              onClick={() => setExpanded((v) => !v)}
+              title={expanded ? 'Свернуть' : 'На весь экран'}
+              className="hidden sm:flex p-2 rounded-xl text-zinc-300 hover:bg-white/10 transition"
+            >
+              {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
             </button>
             <button onClick={onClose} className="p-2 rounded-xl text-zinc-300 hover:bg-white/10 transition">
               <X className="w-5 h-5" />
@@ -235,104 +562,368 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
           </div>
         </div>
 
-        {/* Optional OpenRouter config */}
-        {configOpen && (
-          <form onSubmit={saveConfig} className="p-4 bg-zinc-50 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 space-y-2.5">
-            <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
-              Подключить нейросеть OpenRouter (как в kira_brain.py)
+        {/* Chats Switcher Drawer */}
+        {chatsMenuOpen && (
+          <div className="p-3 bg-zinc-50 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 space-y-2 max-h-56 overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-zinc-600 dark:text-zinc-300">Твои диалоги</span>
+              <button
+                onClick={startNewChat}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-yd-yellow text-zinc-900 text-xs font-semibold"
+              >
+                <Plus className="w-3.5 h-3.5" /> Новый чат
+              </button>
             </div>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="sk-or-v1-... (бесплатный ключ на openrouter.ai)"
-              className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
-            />
-            <input
-              type="text"
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              placeholder="google/gemma-2-9b-it:free"
-              className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
-            />
-            <button
-              type="submit"
-              className="w-full py-2 rounded-xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900 font-semibold text-xs flex items-center justify-center gap-1.5"
-            >
-              {savedKey ? <Check className="w-3.5 h-3.5" /> : null}
-              {savedKey ? 'Сохранено!' : 'Сохранить ключ в браузере'}
-            </button>
+            <div className="space-y-1">
+              {chats.map((ch) => (
+                <div
+                  key={ch.id}
+                  className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs cursor-pointer transition ${
+                    ch.id === activeChat.id
+                      ? 'bg-amber-100 dark:bg-amber-950/50 text-zinc-900 dark:text-white font-semibold'
+                      : 'hover:bg-zinc-200/70 dark:hover:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                  }`}
+                  onClick={() => {
+                    setActiveChatId(ch.id);
+                    setChatsMenuOpen(false);
+                  }}
+                >
+                  <span className="truncate">{ch.title}</span>
+                  {chats.length > 1 && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const next = chats.filter((x) => x.id !== ch.id);
+                        setChats(next);
+                        if (ch.id === activeChat.id && next[0]) setActiveChatId(next[0].id);
+                      }}
+                      className="text-zinc-400 hover:text-red-500"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* AI Provider & Free Key Config Panel */}
+        {configOpen && (
+          <form
+            onSubmit={handleSaveConfig}
+            className="p-4 bg-zinc-50 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 space-y-3 max-h-[65vh] overflow-y-auto"
+          >
+            <div>
+              <div className="text-xs font-bold text-zinc-700 dark:text-zinc-200 mb-2">
+                1. Выбери бесплатного провайдера ИИ:
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {AI_PROVIDERS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => handleProviderChange(p.id)}
+                    className={`p-2.5 rounded-xl border text-left transition ${
+                      config.provider === p.id
+                        ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/40'
+                        : 'border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800/60'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-zinc-900 dark:text-white">{p.name}</div>
+                    <div className="text-[10px] text-zinc-500 mt-0.5">{p.badge}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-white dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700 text-xs space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-zinc-800 dark:text-zinc-100">2. Бесплатный API-ключ:</span>
+                <a
+                  href={currentProvider.keyUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline"
+                >
+                  Получить бесплатно <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              <p className="text-[11px] text-zinc-500">{currentProvider.hint}</p>
+
+              {config.provider === 'custom' && (
+                <input
+                  type="url"
+                  value={config.customUrl}
+                  onChange={(e) => setConfig({ ...config, customUrl: e.target.value })}
+                  placeholder="http://localhost:11434/v1/chat/completions"
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
+                />
+              )}
+
+              <input
+                type="password"
+                value={config.apiKey}
+                onChange={(e) => setConfig({ ...config, apiKey: e.target.value })}
+                placeholder={currentProvider.keyPlaceholder}
+                className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
+              />
+
+              {currentProvider.models.length > 0 ? (
+                <select
+                  value={config.model}
+                  onChange={(e) => setConfig({ ...config, model: e.target.value })}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
+                >
+                  {currentProvider.models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={config.model}
+                  onChange={(e) => setConfig({ ...config, model: e.target.value })}
+                  placeholder="Имя модели (например, llama3.2)"
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
+                />
+              )}
+            </div>
+
+            <div>
+              <div className="text-xs font-bold text-zinc-700 dark:text-zinc-200 mb-1.5">3. Стиль общения Киры:</div>
+              <div className="flex flex-wrap gap-1.5">
+                {AI_PERSONAS.map((per) => (
+                  <button
+                    key={per.id}
+                    type="button"
+                    onClick={() => {
+                      const next = { ...config, persona: per.id };
+                      setConfig(next);
+                      saveAiConfig(next);
+                    }}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
+                      config.persona === per.id
+                        ? 'bg-yd-yellow text-zinc-900'
+                        : 'bg-white dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700'
+                    }`}
+                  >
+                    {per.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {testStatus && (
+              <div
+                className={`text-xs px-3 py-2 rounded-xl ${
+                  testStatus.ok === true
+                    ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                    : testStatus.ok === false
+                    ? 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400'
+                    : 'bg-zinc-200/70 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                }`}
+              >
+                {testStatus.msg}
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="flex-1 py-2 rounded-xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900 font-semibold text-xs transition"
+              >
+                Сохранить
+              </button>
+              <button
+                type="button"
+                onClick={handleTestKey}
+                className="px-4 py-2 rounded-xl bg-zinc-900 dark:bg-zinc-700 hover:bg-zinc-800 text-white font-semibold text-xs transition"
+              >
+                Проверить ключ
+              </button>
+            </div>
           </form>
         )}
 
         {/* Messages */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
           {messages.map((m, i) => (
-            <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+            <div key={i} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
               <div
-                className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-[13px] leading-relaxed whitespace-pre-wrap ${
+                className={`max-w-[88%] rounded-2xl px-4 py-3 text-xs sm:text-[13.5px] leading-relaxed ${
                   m.role === 'user'
                     ? 'bg-yd-yellow text-zinc-900 font-medium rounded-br-md'
                     : 'bg-zinc-100 dark:bg-zinc-800/90 text-zinc-800 dark:text-zinc-100 rounded-bl-md'
                 }`}
               >
-                {m.text}
+                <ChatMessageBody text={m.text} />
+
                 {m.actionItem && (
                   <button
                     onClick={() => {
                       onClose();
                       onOpenItem(m.actionItem);
                     }}
-                    className="mt-2 w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white text-xs font-semibold border border-zinc-200 dark:border-zinc-700 hover:border-amber-400 transition"
+                    className="mt-2.5 w-full flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 text-zinc-900 dark:text-white text-xs font-semibold border border-zinc-200 dark:border-zinc-700 hover:border-amber-400 transition"
                   >
-                    <FileText className="w-3.5 h-3.5 text-amber-500" />
+                    <FileText className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                     <span className="truncate">Открыть «{m.actionItem.name}»</span>
                   </button>
                 )}
               </div>
+
+              {m.role === 'assistant' && i > 0 && (
+                <div className="flex items-center gap-1 mt-1 px-1">
+                  <button
+                    onClick={() => {
+                      navigator.clipboard?.writeText(m.text);
+                      setCopiedIdx(i);
+                      setTimeout(() => setCopiedIdx(-1), 1500);
+                    }}
+                    title="Копировать"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    {copiedIdx === i ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedIdx === i ? 'Скопировано' : 'Копия'}</span>
+                  </button>
+                  <button
+                    onClick={() => speakText(m.text)}
+                    title="Озвучить ответ"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <Volume2 className="w-3 h-3" />
+                    <span>Озвучить</span>
+                  </button>
+                  <button
+                    onClick={() => handleSaveReplyToDisk(m.text)}
+                    title="Сохранить ответ как файл на Диск"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] text-zinc-400 hover:text-amber-600 dark:hover:text-yd-yellow hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                  >
+                    <Save className="w-3 h-3" />
+                    <span>На Диск</span>
+                  </button>
+                </div>
+              )}
             </div>
           ))}
+
           {thinking && (
             <div className="flex items-center gap-2 text-xs text-zinc-400 px-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />
-              <span>⬡ Kira думает...</span>
+              <span>⬡ Кира печатает...</span>
             </div>
           )}
           <div ref={endRef} />
         </div>
 
-        {/* Quick chips */}
-        <div className="px-4 pb-2 flex gap-1.5 overflow-x-auto no-scrollbar">
-          {QUICK_PROMPTS.map((qp) => (
-            <button
-              key={qp}
-              onClick={() => sendMessage(qp)}
-              className="px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800 hover:bg-amber-100 dark:hover:bg-amber-950/50 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 whitespace-nowrap transition"
-            >
-              {qp}
-            </button>
-          ))}
-        </div>
+        {/* File picker popup */}
+        {pickerOpen && (
+          <div className="mx-3 mb-2 p-2.5 rounded-2xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 max-h-44 overflow-y-auto space-y-1">
+            <div className="flex items-center justify-between px-1.5 pb-1">
+              <span className="text-[11px] font-bold text-zinc-500">Прикрепить файл с Диска (текст, код, фото):</span>
+              <button onClick={() => setPickerOpen(false)} className="text-zinc-400 hover:text-zinc-700">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {pickerFiles.length === 0 ? (
+              <div className="text-xs text-zinc-400 py-3 text-center">Нет текстовых файлов или фото</div>
+            ) : (
+              pickerFiles.map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => handleAttachFile(f)}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl hover:bg-zinc-200/70 dark:hover:bg-zinc-800 text-xs text-left"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    {f.category === 'image' ? (
+                      <ImageIcon className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                    )}
+                    <span className="truncate">{f.name}</span>
+                  </span>
+                  <span className="text-[10px] text-zinc-400 shrink-0">{formatBytes(f.size)}</span>
+                </button>
+              ))
+            )}
+          </div>
+        )}
 
-        {/* Input */}
+        {/* Quick chips */}
+        {messages.length <= 2 && (
+          <div className="px-3 pb-2 flex gap-1.5 overflow-x-auto no-scrollbar">
+            {QUICK_PROMPTS.map((qp) => (
+              <button
+                key={qp}
+                onClick={() => sendMessage(qp)}
+                className="px-2.5 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800 hover:bg-amber-100 dark:hover:bg-amber-950/50 text-[11px] font-medium text-zinc-700 dark:text-zinc-300 whitespace-nowrap transition"
+              >
+                {qp}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Active attachment pill */}
+        {attachment && (
+          <div className="mx-3 mb-1.5 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300/60 dark:border-amber-700/60 text-xs">
+            <span className="flex items-center gap-1.5 truncate font-medium text-amber-900 dark:text-amber-200">
+              <Paperclip className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{attachment.name}</span>
+            </span>
+            <button onClick={() => setAttachment(null)} className="text-zinc-500 hover:text-red-500">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Input bar */}
         <form
           onSubmit={(e) => {
             e.preventDefault();
             sendMessage();
           }}
-          className="p-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center gap-2"
+          className="p-3 border-t border-zinc-100 dark:border-zinc-800 flex items-center gap-1.5"
         >
+          <button
+            type="button"
+            onClick={openFilePicker}
+            title="Прикрепить файл или фото с Диска"
+            className={`p-2.5 rounded-xl transition shrink-0 ${
+              pickerOpen ? 'bg-yd-yellow text-zinc-900' : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <Paperclip className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleVoiceInput}
+            title={listening ? 'Остановить запись' : 'Голосовой ввод'}
+            className={`p-2.5 rounded-xl transition shrink-0 ${
+              listening
+                ? 'bg-red-500 text-white animate-pulse'
+                : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+            }`}
+          >
+            {listening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          </button>
+
           <input
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Спроси Kira о файлах или создай заметку..."
-            className="flex-1 px-3.5 py-2.5 text-sm rounded-xl bg-zinc-100 dark:bg-zinc-900 outline-none focus:ring-2 focus:ring-amber-400/50"
+            placeholder={listening ? 'Говорите...' : 'Напиши Кире о чём угодно...'}
+            className="flex-1 px-3.5 py-2.5 text-sm rounded-xl bg-zinc-100 dark:bg-zinc-900 outline-none focus:ring-2 focus:ring-amber-400/50 min-w-0"
           />
+
           <button
             type="submit"
             disabled={thinking || !input.trim()}
-            className="p-2.5 rounded-xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900 disabled:opacity-40 transition"
+            className="p-2.5 rounded-xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900 disabled:opacity-40 transition shrink-0"
           >
             <Send className="w-4 h-4" />
           </button>
