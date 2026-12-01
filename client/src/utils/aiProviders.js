@@ -5,11 +5,11 @@ export const AI_PROVIDERS = [
     badge: 'Быстро и бесплатно',
     keyUrl: 'https://console.groq.com/keys',
     keyPlaceholder: 'gsk_...',
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: 'openai/gpt-oss-120b',
     models: [
-      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B (умная, отлично знает русский)' },
-      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B (мгновенная)' },
-      { id: 'meta-llama/llama-4-scout-17b-16e-instruct', label: 'Llama 4 Scout (новая + фото)' }
+      { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B (мощная, отличный русский)' },
+      { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B (сверхбыстрая)' },
+      { id: 'groq/compound', label: 'Groq Compound (умная с веб-поиском)' }
     ],
     hint: 'Регистрация через Google за 10 секунд, ключ бесплатный без карты.'
   },
@@ -29,7 +29,7 @@ export const AI_PROVIDERS = [
   {
     id: 'openrouter',
     name: 'OpenRouter',
-    badge: 'Десятки бесплатных моделей',
+    badge: 'Без VPN + много моделей',
     keyUrl: 'https://openrouter.ai/keys',
     keyPlaceholder: 'sk-or-v1-...',
     defaultModel: 'openrouter/free',
@@ -39,7 +39,7 @@ export const AI_PROVIDERS = [
       { id: 'google/gemma-3-27b-it:free', label: 'Gemma 3 27B (Free)' },
       { id: 'deepseek/deepseek-r1:free', label: 'DeepSeek R1 (Free)' }
     ],
-    hint: 'Тот же сервис, что и в твоём kira_brain.py — подходит любой бесплатный ключ.'
+    hint: 'Тот же сервис, что и в твоём kira_brain.py — работает без VPN.'
   },
   {
     id: 'custom',
@@ -78,21 +78,61 @@ export const AI_PERSONAS = [
 
 const CONFIG_KEY = 'kira_ai_config_v2';
 
+const DEPRECATED_GROQ_MODELS = new Set([
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'llama3-70b-8192',
+  'llama3-8b-8192',
+  'mixtral-8x7b-32768',
+  'gemma2-9b-it'
+]);
+
+const NON_CHAT_MODEL_PATTERN = /(whisper|tts|playai|orpheus|guard|safeguard|embed|moderation|audio|stt|rerank)/i;
+
+export function sanitizeApiKey(raw) {
+  const normalized = String(raw || '')
+    .replace(/\\_/g, '_')
+    .replace(/["'`«»]/g, '')
+    .trim();
+  const tokenMatch = normalized.match(/(gsk_[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{25,}|sk-or-v1-[A-Za-z0-9_-]{20,})/);
+  if (tokenMatch) return tokenMatch[1];
+  return normalized.replace(/\s+/g, '');
+}
+
+export function detectProviderFromKey(raw) {
+  const key = sanitizeApiKey(raw);
+  if (/^gsk_[A-Za-z0-9_-]{20,}$/.test(key)) {
+    return { provider: 'groq', model: 'openai/gpt-oss-120b', apiKey: key };
+  }
+  if (/^AIza[A-Za-z0-9_-]{25,}$/.test(key)) {
+    return { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: key };
+  }
+  if (/^sk-or-v1-[A-Za-z0-9_-]{20,}$/.test(key)) {
+    return { provider: 'openrouter', model: 'openrouter/free', apiKey: key };
+  }
+  return null;
+}
+
 export function loadAiConfig() {
   try {
     const raw = localStorage.getItem(CONFIG_KEY);
     if (raw) {
-      return {
+      const parsed = {
         provider: 'groq',
         apiKey: '',
-        model: 'llama-3.3-70b-versatile',
+        model: 'openai/gpt-oss-120b',
         customUrl: 'http://localhost:11434/v1/chat/completions',
         persona: 'alive',
         autoSpeak: false,
         ...JSON.parse(raw)
       };
+      // Automatically migrate shut-down Groq Llama 3 models to current production default
+      if (parsed.provider === 'groq' && (!parsed.model || DEPRECATED_GROQ_MODELS.has(parsed.model))) {
+        parsed.model = 'openai/gpt-oss-120b';
+        localStorage.setItem(CONFIG_KEY, JSON.stringify(parsed));
+      }
+      return parsed;
     }
-    // Migrate old OpenRouter key if user already saved one
     const legacyKey = localStorage.getItem('kira_openrouter_api_key');
     if (legacyKey) {
       return {
@@ -108,36 +148,19 @@ export function loadAiConfig() {
   return {
     provider: 'groq',
     apiKey: '',
-    model: 'llama-3.3-70b-versatile',
+    model: 'openai/gpt-oss-120b',
     customUrl: 'http://localhost:11434/v1/chat/completions',
     persona: 'alive',
     autoSpeak: false
   };
 }
 
-export function sanitizeApiKey(raw) {
-  const normalized = String(raw || '')
-    .replace(/\\_/g, '_')
-    .replace(/["'`«»]/g, '')
-    .trim();
-  // If user pasted a phrase like "gsk_xxx ключ" or "Key: AIza...", extract the key token
-  const tokenMatch = normalized.match(/(gsk_[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{25,}|sk-or-v1-[A-Za-z0-9_-]{20,})/);
-  if (tokenMatch) return tokenMatch[1];
-  return normalized.replace(/\s+/g, '');
-}
-
-export function detectProviderFromKey(raw) {
-  const key = sanitizeApiKey(raw);
-  if (/^gsk_[A-Za-z0-9_-]{20,}$/.test(key)) {
-    return { provider: 'groq', model: 'llama-3.3-70b-versatile', apiKey: key };
-  }
-  if (/^AIza[A-Za-z0-9_-]{25,}$/.test(key)) {
-    return { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: key };
-  }
-  if (/^sk-or-v1-[A-Za-z0-9_-]{20,}$/.test(key)) {
-    return { provider: 'openrouter', model: 'openrouter/free', apiKey: key };
-  }
-  return null;
+export function saveAiConfig(cfg) {
+  const clean = {
+    ...cfg,
+    apiKey: cfg?.apiKey ? sanitizeApiKey(cfg.apiKey) : ''
+  };
+  localStorage.setItem(CONFIG_KEY, JSON.stringify(clean));
 }
 
 export function consumeKeyFromUrlHash() {
@@ -147,7 +170,6 @@ export function consumeKeyFromUrlHash() {
     const params = new URLSearchParams(hash.replace(/^#/, ''));
     const rawKey = params.get('kira_key') || params.get('groq') || '';
     const detected = detectProviderFromKey(rawKey);
-    // Always wipe the hash from the address bar immediately
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
     if (!detected) return null;
     const nextCfg = {
@@ -163,12 +185,40 @@ export function consumeKeyFromUrlHash() {
   }
 }
 
-export function saveAiConfig(cfg) {
-  const clean = {
-    ...cfg,
-    apiKey: cfg?.apiKey ? sanitizeApiKey(cfg.apiKey) : ''
+export async function fetchLiveGroqModels(apiKey) {
+  const key = sanitizeApiKey(apiKey);
+  if (!key) return [];
+  const resp = await fetch('https://api.groq.com/openai/v1/models', {
+    headers: { Authorization: `Bearer ${key}` }
+  });
+  if (!resp.ok) return [];
+  const data = await resp.json().catch(() => ({}));
+  const list = Array.isArray(data?.data) ? data.data : [];
+
+  const chatModels = list
+    .filter((m) => m?.id && m.active !== false && !NON_CHAT_MODEL_PATTERN.test(m.id))
+    .map((m) => m.id);
+
+  // Rank best general chat models first
+  const priority = [
+    'openai/gpt-oss-120b',
+    'openai/gpt-oss-20b',
+    'groq/compound',
+    'groq/compound-mini'
+  ];
+  const score = (id) => {
+    const idx = priority.indexOf(id);
+    if (idx !== -1) return idx;
+    if (/qwen/i.test(id)) return 10;
+    if (/llama-4/i.test(id)) return 15;
+    if (/kimi|deepseek|mistral|gemma/i.test(id)) return 20;
+    if (/llama/i.test(id)) return 25;
+    return 50;
   };
-  localStorage.setItem(CONFIG_KEY, JSON.stringify(clean));
+
+  return chatModels
+    .sort((a, b) => score(a) - score(b) || a.localeCompare(b))
+    .map((id) => ({ id, label: id }));
 }
 
 function buildSystemInstruction({ personaId, diskContext }) {
@@ -198,23 +248,56 @@ export function extractActionFromReply(text) {
   }
 }
 
-export async function callAiProvider({ config, history, userMessage, attachment, diskContext }) {
+async function sendOpenAiCompatibleRequest({ endpoint, headers, model, provider, messages }) {
+  const body = {
+    model,
+    messages,
+    temperature: 0.75
+  };
+
+  if (provider === 'groq') {
+    body.max_completion_tokens = 4096;
+    if (/gpt-oss/i.test(model)) {
+      body.reasoning_effort = 'low';
+    }
+  } else {
+    body.max_tokens = 2048;
+  }
+
+  return fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body)
+  });
+}
+
+export async function callAiProvider({
+  config,
+  history,
+  userMessage,
+  attachment,
+  diskContext,
+  onModelAutoUpdated
+}) {
   let { provider, apiKey, model, customUrl, persona } = config;
   const key = sanitizeApiKey(apiKey);
   if (provider !== 'custom' && !key) {
     throw new Error('NO_KEY');
   }
 
-  // Auto-correct provider if the key clearly belongs to another provider (e.g. gsk_ pasted while OpenRouter was selected)
+  // Auto-correct provider if the key clearly belongs to another provider
   const detected = detectProviderFromKey(key);
   if (detected && provider !== 'custom' && detected.provider !== provider) {
     provider = detected.provider;
     model = detected.model;
   }
 
+  if (provider === 'groq' && (!model || DEPRECATED_GROQ_MODELS.has(model))) {
+    model = 'openai/gpt-oss-120b';
+  }
+
   const systemPrompt = buildSystemInstruction({ personaId: persona, diskContext });
 
-  // Format recent conversation history (last 16 messages)
   const recent = (history || [])
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.text)
     .slice(-16);
@@ -305,16 +388,37 @@ export async function callAiProvider({ config, history, userMessage, attachment,
     headers['X-Title'] = 'Kira Disk AI';
   }
 
-  const resp = await fetch(endpoint, {
-    method: 'POST',
+  let activeModel = (model || 'openai/gpt-oss-120b').trim();
+  let resp = await sendOpenAiCompatibleRequest({
+    endpoint,
     headers,
-    body: JSON.stringify({
-      model: (model || 'llama-3.3-70b-versatile').trim(),
-      messages,
-      temperature: 0.75,
-      max_tokens: 2048
-    })
+    model: activeModel,
+    provider,
+    messages
   });
+
+  // Self-healing: if Groq says model is 404/decommissioned, fetch live models and auto-retry with the best available one!
+  if (!resp.ok && provider === 'groq' && (resp.status === 404 || resp.status === 400)) {
+    const errPreview = await resp.clone().json().catch(() => ({}));
+    const errMsg = String(errPreview?.error?.message || '');
+    if (/does not exist|decommissioned|not found|access to it|model/i.test(errMsg)) {
+      const liveModels = await fetchLiveGroqModels(key).catch(() => []);
+      const fallback = liveModels.find((m) => m.id !== activeModel)?.id;
+      if (fallback) {
+        activeModel = fallback;
+        const updatedCfg = { ...config, provider: 'groq', model: fallback, apiKey: key };
+        saveAiConfig(updatedCfg);
+        onModelAutoUpdated?.(fallback, liveModels);
+        resp = await sendOpenAiCompatibleRequest({
+          endpoint,
+          headers,
+          model: activeModel,
+          provider,
+          messages
+        });
+      }
+    }
+  }
 
   if (!resp.ok) {
     const errData = await resp.json().catch(() => ({}));
@@ -323,7 +427,7 @@ export async function callAiProvider({ config, history, userMessage, attachment,
     const masked = key.length > 10 ? `${key.slice(0, 6)}…${key.slice(-4)}` : 'короткий ключ';
     if (resp.status === 401) {
       throw new Error(
-        `Ключ (${masked}) отклонён сервером ${provLabel}: ${detail}. Возможно, ключ отозван, неполный или создан не на том сервисе — создайте новый ключ и вставьте его сюда.`
+        `Ключ (${masked}) отклонён сервером ${provLabel}: ${detail}. Проверьте ключ в настройках или создайте новый.`
       );
     }
     if (resp.status === 403) {
@@ -336,7 +440,8 @@ export async function callAiProvider({ config, history, userMessage, attachment,
   }
 
   const data = await resp.json();
-  const reply = data?.choices?.[0]?.message?.content;
+  const choiceMsg = data?.choices?.[0]?.message;
+  const reply = choiceMsg?.content || choiceMsg?.reasoning_content || '';
   if (!reply) throw new Error('Модель вернула пустой ответ.');
   return reply;
 }
