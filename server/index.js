@@ -21,6 +21,12 @@ const activeUploads = new Map();
 
 const app = express();
 app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '25mb' }));
 
@@ -84,12 +90,25 @@ app.get('/api/auth/status', (req, res) => {
 });
 
 app.post('/api/auth/login', (req, res) => {
+  const rate = auth.checkRateLimit(req);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      error: `Слишком много неудачных попыток. Повторите через ${rate.retryAfterSec} сек.`,
+      retryAfterSec: rate.retryAfterSec
+    });
+  }
   const { password } = req.body || {};
   if (!auth.checkMasterPassword(password || '')) {
-    return res.status(401).json({ error: 'Неверный пароль' });
+    const fail = auth.recordFailedAttempt(req);
+    const suffix =
+      fail.remaining > 0
+        ? ` (осталось попыток: ${fail.remaining})`
+        : ' (вход временно заблокирован на 3 мин.)';
+    return res.status(401).json({ error: `Неверный пароль${suffix}` });
   }
-  auth.issueSessionCookie(res);
-  res.json({ ok: true, authenticated: true });
+  auth.clearAttempts(req);
+  const sessionToken = auth.issueSessionCookie(res);
+  res.json({ ok: true, authenticated: true, sessionToken });
 });
 
 app.post('/api/auth/logout', (req, res) => {
@@ -503,8 +522,9 @@ app.get('/api/settings', (req, res) => {
 });
 
 app.patch('/api/settings', (req, res) => {
-  const { diskName, ownerName, quotaGb, quotaMode, newPassword, removePassword } = req.body || {};
-  const patch = { diskName, ownerName, quotaGb, quotaMode };
+  const { diskName, ownerName, quotaGb, quotaMode, autoLockMinutes, newPassword, removePassword } = req.body || {};
+  const patch = { diskName, ownerName, quotaGb, quotaMode, autoLockMinutes };
+  let sessionToken = null;
 
   if (removePassword) {
     patch.passwordHash = null;
@@ -513,11 +533,11 @@ app.patch('/api/settings', (req, res) => {
       return res.status(400).json({ error: 'Пароль должен содержать минимум 4 символа' });
     }
     patch.passwordHash = hashPassword(newPassword.trim());
-    auth.issueSessionCookie(res);
+    sessionToken = auth.issueSessionCookie(res);
   }
 
   const updated = store.updateSettings(patch);
-  res.json({ settings: updated });
+  res.json({ settings: updated, ...(sessionToken ? { sessionToken } : {}) });
 });
 
 // ==================== Static Frontend ====================

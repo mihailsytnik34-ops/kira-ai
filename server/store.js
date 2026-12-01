@@ -116,6 +116,7 @@ class DiskStore {
             ownerName: 'Личное хранилище',
             quotaGb: this._defaultQuotaGb(),
             quotaMode: (process.env.STORAGE_QUOTA_GB || '').toLowerCase() === 'auto' ? 'auto' : 'custom',
+            autoLockMinutes: 0,
             passwordHash: null,
             sessionSecret: crypto.randomBytes(32).toString('hex'),
             seeded: false,
@@ -134,6 +135,7 @@ class DiskStore {
         ownerName: 'Личное хранилище',
         quotaGb: this._defaultQuotaGb(),
         quotaMode: (process.env.STORAGE_QUOTA_GB || '').toLowerCase() === 'auto' ? 'auto' : 'custom',
+        autoLockMinutes: 0,
         passwordHash: null,
         sessionSecret: crypto.randomBytes(32).toString('hex'),
         seeded: false
@@ -303,6 +305,12 @@ docker compose up -d
         this.db.settings.quotaGb = num;
       }
     }
+    if (patch.autoLockMinutes !== undefined) {
+      const m = Number(patch.autoLockMinutes);
+      if (Number.isFinite(m) && m >= 0 && m <= 240) {
+        this.db.settings.autoLockMinutes = m;
+      }
+    }
     if (patch.passwordHash !== undefined) {
       this.db.settings.passwordHash = patch.passwordHash;
     }
@@ -317,6 +325,8 @@ docker compose up -d
       ownerName: s.ownerName,
       quotaGb: s.quotaGb,
       quotaMode: s.quotaMode,
+      autoLockMinutes: s.autoLockMinutes || 0,
+      encryptionEnabled: false,
       storagePath: this.storageRoot,
       hasPassword: Boolean(s.passwordHash || (process.env.AUTH_PASSWORD && process.env.AUTH_PASSWORD.trim())),
       envPasswordLocked: Boolean(process.env.AUTH_PASSWORD && process.env.AUTH_PASSWORD.trim())

@@ -83,8 +83,13 @@ export function Sidebar({
             <div className="font-bold text-[17px] leading-tight tracking-tight text-zinc-900 dark:text-white truncate">
               {settings?.diskName || 'Kira Диск'}
             </div>
-            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-              {settings?.ownerName || 'Личное хранилище'}
+            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate flex items-center gap-1">
+              {settings?.encryptionEnabled && (
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="Шифрование AES-256-GCM активно" />
+              )}
+              <span className="truncate">
+                {settings?.encryptionEnabled ? 'AES-256 защита' : settings?.ownerName || 'Личное хранилище'}
+              </span>
             </div>
           </div>
         </button>

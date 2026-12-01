@@ -1,9 +1,19 @@
 import { localEngine, getLocalBlobUrl, getCachedLocalBlobUrl } from './localEngine';
 
 const SERVER_URL_KEY = 'kira_disk_server_url';
+const REMOTE_TOKEN_KEY = 'kira_disk_remote_token';
 
 let currentMode = null; // 'server' | 'local'
 let serverBase = ''; // '' for same-origin or 'https://...' for custom remote server
+
+function getRemoteToken() {
+  return sessionStorage.getItem(REMOTE_TOKEN_KEY) || '';
+}
+
+function setRemoteToken(tok) {
+  if (tok) sessionStorage.setItem(REMOTE_TOKEN_KEY, tok);
+  else sessionStorage.removeItem(REMOTE_TOKEN_KEY);
+}
 
 function normalizeServerUrl(url) {
   return String(url || '').trim().replace(/\/+$/, '');
@@ -14,12 +24,14 @@ function apiUrl(path) {
 }
 
 async function request(path, options = {}) {
+  const remoteTok = serverBase ? getRemoteToken() : '';
   const res = await fetch(apiUrl(path), {
     credentials: serverBase ? 'omit' : 'include',
     headers: {
       ...(options.body && !(options.body instanceof Blob) && !(options.body instanceof ArrayBuffer)
         ? { 'Content-Type': 'application/json' }
         : {}),
+      ...(remoteTok ? { Authorization: `Bearer ${remoteTok}` } : {}),
       ...(options.headers || {})
     },
     ...options
@@ -118,12 +130,14 @@ export const api = {
   },
   async login(password) {
     await detectMode();
-    return currentMode === 'local'
-      ? localEngine.login(password)
-      : request('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) });
+    if (currentMode === 'local') return localEngine.login(password);
+    const res = await request('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) });
+    if (res.sessionToken) setRemoteToken(res.sessionToken);
+    return res;
   },
   async logout() {
     await detectMode();
+    setRemoteToken('');
     return currentMode === 'local' ? localEngine.logout() : request('/api/auth/logout', { method: 'POST' });
   },
 
@@ -247,9 +261,26 @@ export const api = {
   },
   async updateSettings(patch) {
     await detectMode();
-    return currentMode === 'local'
-      ? localEngine.updateSettings(patch)
-      : request('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) });
+    if (currentMode === 'local') return localEngine.updateSettings(patch);
+    const res = await request('/api/settings', { method: 'PATCH', body: JSON.stringify(patch) });
+    if (res.sessionToken) setRemoteToken(res.sessionToken);
+    return res;
+  },
+
+  async exportEncryptedBackup(backupPassword) {
+    await detectMode();
+    if (currentMode === 'local') {
+      return localEngine.exportEncryptedBackup(backupPassword);
+    }
+    throw new Error('Экспорт .kiravault работает в автономном режиме; на сервере используйте «Скачать ZIP» или копируйте папку storage/.');
+  },
+
+  async importEncryptedBackup(file, backupPassword) {
+    await detectMode();
+    if (currentMode === 'local') {
+      return localEngine.importEncryptedBackup(file, backupPassword);
+    }
+    throw new Error('Импорт .kiravault доступен в автономном режиме.');
   },
 
   // File URLs (works for both Server Mode & Local IndexedDB Mode!)
@@ -259,7 +290,12 @@ export const api = {
     if (currentMode === 'local') {
       return getCachedLocalBlobUrl(blobId) || '';
     }
-    return apiUrl(`/api/files/${id}/raw${download ? '?download=1' : ''}`);
+    const qs = new URLSearchParams();
+    if (download) qs.set('download', '1');
+    const tok = serverBase ? getRemoteToken() : '';
+    if (tok) qs.set('auth', tok);
+    const q = qs.toString();
+    return apiUrl(`/api/files/${id}/raw${q ? `?${q}` : ''}`);
   },
 
   async resolveFileUrl(item, download = false) {
@@ -267,7 +303,7 @@ export const api = {
     if (currentMode === 'local') {
       return getLocalBlobUrl(item.id);
     }
-    return apiUrl(`/api/files/${item.id}/raw${download ? '?download=1' : ''}`);
+    return this.rawUrl(item, download);
   },
 
   async triggerFileDownload(item) {
