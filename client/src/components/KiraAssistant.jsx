@@ -20,7 +20,9 @@ import {
   Maximize2,
   Minimize2,
   MessageSquare,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Eye,
+  EyeOff
 } from 'lucide-react';
 import { api } from '../api';
 import { formatBytes, CATEGORY_LABELS } from '../utils/format';
@@ -164,6 +166,7 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
   const [input, setInput] = useState('');
   const [thinking, setThinking] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  const [showKey, setShowKey] = useState(false);
   const [chatsMenuOpen, setChatsMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerFiles, setPickerFiles] = useState([]);
@@ -705,13 +708,40 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
                 />
               )}
 
-              <input
-                type="password"
-                value={config.apiKey}
-                onChange={(e) => setConfig({ ...config, apiKey: e.target.value })}
-                placeholder={currentProvider.keyPlaceholder}
-                className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
-              />
+              <div className="relative">
+                <input
+                  type={showKey ? 'text' : 'password'}
+                  value={config.apiKey}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const detected = detectProviderFromKey(raw);
+                    if (detected && config.provider !== 'custom') {
+                      setConfig({
+                        ...config,
+                        provider: detected.provider,
+                        model: detected.provider === config.provider ? config.model : detected.model,
+                        apiKey: detected.apiKey
+                      });
+                    } else {
+                      setConfig({ ...config, apiKey: raw });
+                    }
+                    setTestStatus(null);
+                  }}
+                  placeholder={currentProvider.keyPlaceholder}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  className="w-full pl-3 pr-9 py-2 text-xs font-mono rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((v) => !v)}
+                  title={showKey ? 'Скрыть ключ' : 'Показать ключ'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                >
+                  {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
 
               {currentProvider.models.length > 0 ? (
                 <select
