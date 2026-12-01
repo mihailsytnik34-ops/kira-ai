@@ -1,13 +1,19 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   X,
   HardDrive,
   Shield,
+  ShieldCheck,
   Sliders,
   Check,
   Trash2,
   FolderOpen,
-  Server
+  Server,
+  Lock,
+  KeyRound,
+  Timer,
+  Download,
+  Upload
 } from 'lucide-react';
 import { api } from '../api';
 import { formatBytes, CATEGORY_LABELS, CATEGORY_COLORS } from '../utils/format';
@@ -20,37 +26,32 @@ const QUOTA_PRESETS = [
   { gb: 10240, label: '10 ТБ' }
 ];
 
-export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem, onDeleteItem }) {
+const AUTOLOCK_OPTIONS = [
+  { min: 0, label: 'Выключена' },
+  { min: 1, label: 'Через 1 минуту' },
+  { min: 5, label: 'Через 5 минут' },
+  { min: 15, label: 'Через 15 минут' },
+  { min: 30, label: 'Через 30 минут' }
+];
+
+export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem, onDeleteItem, onDataRestored }) {
   const [tab, setTab] = useState('storage');
   const [diskName, setDiskName] = useState(settings?.diskName || 'Kira Диск');
   const [ownerName, setOwnerName] = useState(settings?.ownerName || 'Личное хранилище');
   const [quotaMode, setQuotaMode] = useState(settings?.quotaMode || 'custom');
   const [quotaGb, setQuotaGb] = useState(settings?.quotaGb || 2048);
+  const [autoLockMinutes, setAutoLockMinutes] = useState(settings?.autoLockMinutes || 0);
   const [newPassword, setNewPassword] = useState('');
+  const [confirmEncPass, setConfirmEncPass] = useState('');
+  const [backupPassword, setBackupPassword] = useState('');
+  const [restorePassword, setRestorePassword] = useState('');
   const [serverUrl, setServerUrl] = useState(api.getServerUrl());
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const restoreInputRef = useRef(null);
 
-  const handleConnectServer = async (e) => {
-    e.preventDefault();
-    setBusy(true);
-    setError('');
-    setMessage('');
-    try {
-      const res = await api.testAndSaveServerUrl(serverUrl);
-      setMessage(
-        res.serverUrl
-          ? 'Подключено к личному серверу! Перезагрузка...'
-          : 'Переключено на стандартный режим. Перезагрузка...'
-      );
-      setTimeout(() => window.location.reload(), 700);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const isLocalMode = api.getMode() === 'local';
 
   const handleSaveGeneral = async (e) => {
     e.preventDefault();
@@ -73,6 +74,26 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
     }
   };
 
+  const handleConnectServer = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await api.testAndSaveServerUrl(serverUrl);
+      setMessage(
+        res.serverUrl
+          ? 'Подключено к личному серверу! Перезагрузка...'
+          : 'Переключено на стандартный режим. Перезагрузка...'
+      );
+      setTimeout(() => window.location.reload(), 700);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSetPassword = async (e) => {
     e.preventDefault();
     setBusy(true);
@@ -82,7 +103,7 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
       const res = await api.updateSettings({ newPassword });
       setNewPassword('');
       onSaved(res.settings);
-      setMessage('Пароль успешно установлен');
+      setMessage('Пароль успешно установлен (PBKDF2 / scrypt)');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -97,7 +118,80 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
     try {
       const res = await api.updateSettings({ removePassword: true });
       onSaved(res.settings);
-      setMessage('Вход по паролю отключён');
+      setMessage('Вход по паролю и шифрование отключены');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleEncryption = async (enable) => {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await api.updateSettings({
+        enableEncryption: enable,
+        encryptionPassword: confirmEncPass
+      });
+      setConfirmEncPass('');
+      onSaved(res.settings);
+      setMessage(
+        enable
+          ? 'Все файлы зашифрованы алгоритмом AES-256-GCM!'
+          : 'Файлы расшифрованы, шифрование отключено'
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAutoLockChange = async (minutes) => {
+    setAutoLockMinutes(minutes);
+    setError('');
+    setMessage('');
+    try {
+      const res = await api.updateSettings({ autoLockMinutes: Number(minutes) });
+      onSaved(res.settings);
+      setMessage(minutes > 0 ? `Автоблокировка включена: ${minutes} мин.` : 'Автоблокировка отключена');
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleExportBackup = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await api.exportEncryptedBackup(backupPassword);
+      setBackupPassword('');
+      setMessage(`Зашифрованная копия (.kiravault) сохранена! Элементов: ${res.count}`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportBackupFile = async (file) => {
+    if (!file) return;
+    if (!restorePassword || restorePassword.length < 4) {
+      setError('Сначала введите пароль от файла резервной копии');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const res = await api.importEncryptedBackup(file, restorePassword);
+      setRestorePassword('');
+      onDataRestored?.();
+      setMessage(`Восстановлено файлов: ${res.restoredFiles} (в папку «${res.folderName}»)`);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -109,15 +203,25 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
     .filter(([, bytes]) => bytes > 0)
     .sort((a, b) => b[1] - a[1]);
 
+  const securityChecks = [
+    { label: 'Вход по личному паролю', ok: Boolean(settings?.hasPassword) },
+    { label: 'Защита от перебора пароля (5 попыток)', ok: true },
+    { label: 'Автоблокировка при бездействии', ok: Boolean(settings?.hasPassword && (settings?.autoLockMinutes || 0) > 0) },
+    ...(isLocalMode
+      ? [{ label: 'Шифрование файлов AES-256-GCM', ok: Boolean(settings?.encryptionEnabled) }]
+      : [{ label: 'Хэширование паролей scrypt + HTTP-заголовки', ok: true }])
+  ];
+  const securityScore = Math.round((securityChecks.filter((c) => c.ok).length / securityChecks.length) * 100);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs" onClick={onClose}>
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-2xl max-h-[88vh] flex flex-col bg-white dark:bg-yd-darkCard rounded-3xl shadow-2xl border border-zinc-200 dark:border-zinc-700 overflow-hidden"
+        className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-white dark:bg-yd-darkCard rounded-3xl shadow-2xl border border-zinc-200 dark:border-zinc-700 overflow-hidden"
       >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-100 dark:border-zinc-800">
-          <h2 className="text-lg font-bold text-zinc-900 dark:text-white">Настройки и объём диска</h2>
+          <h2 className="text-lg font-bold text-zinc-900 dark:text-white">Настройки и защита данных</h2>
           <button onClick={onClose} className="p-1.5 rounded-xl text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800">
             <X className="w-5 h-5" />
           </button>
@@ -127,9 +231,9 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
         <div className="flex items-center gap-1 px-6 pt-3 border-b border-zinc-100 dark:border-zinc-800 overflow-x-auto">
           {[
             { id: 'storage', label: 'Место на диске', icon: HardDrive },
+            { id: 'security', label: 'Защита данных', icon: Shield },
             { id: 'general', label: 'Общие и квота', icon: Sliders },
-            { id: 'sync', label: 'Синхронизация', icon: Server },
-            { id: 'security', label: 'Защита', icon: Shield }
+            { id: 'sync', label: 'Синхронизация', icon: Server }
           ].map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
@@ -141,7 +245,7 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
                   setMessage('');
                   setError('');
                 }}
-                className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 transition ${
+                className={`inline-flex items-center gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-medium border-b-2 whitespace-nowrap transition ${
                   active
                     ? 'border-yd-yellow text-zinc-900 dark:text-white font-semibold'
                     : 'border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -158,8 +262,8 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
           {message && (
             <div className="flex items-center gap-2 text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 px-4 py-2.5 rounded-xl">
-              <Check className="w-4 h-4" />
-              {message}
+              <Check className="w-4 h-4 shrink-0" />
+              <span>{message}</span>
             </div>
           )}
           {error && (
@@ -170,7 +274,6 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
 
           {tab === 'storage' && (
             <div className="space-y-5">
-              {/* Main quota card */}
               <div className="p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200/70 dark:border-zinc-800">
                 <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
                   <div>
@@ -188,7 +291,6 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
                   </div>
                 </div>
 
-                {/* Breakdown legend */}
                 {breakdownEntries.length > 0 && (
                   <div className="flex flex-wrap gap-3 mt-3 pt-3 border-t border-zinc-200/70 dark:border-zinc-800">
                     {breakdownEntries.map(([key, bytes]) => (
@@ -205,33 +307,27 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
                 )}
               </div>
 
-              {/* Real physical disk info */}
               <div className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 flex items-start gap-3">
                 <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/50 text-amber-600 dark:text-yd-yellow flex items-center justify-center shrink-0">
                   <Server className="w-5 h-5" />
                 </div>
                 <div className="min-w-0 flex-1 text-xs space-y-1">
                   <div className="font-semibold text-zinc-900 dark:text-white text-sm">
-                    Физический диск сервера / ПК
+                    Текущее хранилище
                   </div>
                   <div className="text-zinc-500 break-all">
-                    Папка хранения: <code className="text-zinc-700 dark:text-zinc-300">{settings?.storagePath}</code>
+                    Расположение: <code className="text-zinc-700 dark:text-zinc-300">{settings?.storagePath}</code>
                   </div>
                   {storage?.hostDisk?.supported && (
                     <div className="text-zinc-600 dark:text-zinc-300">
-                      Доступно на текущем разделе:{' '}
+                      Доступно на устройстве:{' '}
                       <strong>{formatBytes(storage.hostDisk.available)}</strong> из{' '}
                       <strong>{formatBytes(storage.hostDisk.total)}</strong>
                     </div>
                   )}
-                  <p className="text-zinc-400 pt-1 leading-relaxed">
-                    Совет: при запуске на домашнем ПК или сервере укажите в <code className="text-zinc-500">.env</code>{' '}
-                    переменную <code className="text-zinc-500">STORAGE_DIR=D:\KiraDisk</code>, чтобы использовать весь объём вашего HDD/SSD (2 ТБ, 4 ТБ, 8 ТБ+).
-                  </p>
                 </div>
               </div>
 
-              {/* Largest files */}
               <div>
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-500 mb-2.5">
                   Самые крупные файлы
@@ -382,7 +478,7 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
                     <span className="text-amber-600 dark:text-amber-400">Автономный режим (память этого устройства)</span>
                   )}
                 </div>
-                В автономном режиме файлы сохраняются прямо на текущем устройстве (телефоне или ПК) в IndexedDB. Чтобы телефон и компьютер видели <strong>одни и те же файлы</strong> и использовали ваш жёсткий диск (2–10 ТБ), укажите адрес вашего сервера Kira Диск.
+                В автономном режиме файлы сохраняются на текущем устройстве. Чтобы телефон и компьютер видели <strong>одни и те же файлы</strong> и использовали жёсткий диск ПК (2–10 ТБ), укажите адрес вашего сервера Kira Диск.
               </div>
 
               <form onSubmit={handleConnectServer} className="space-y-3">
@@ -426,57 +522,228 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
           )}
 
           {tab === 'security' && (
-            <div className="space-y-4">
-              <div className="p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200/70 dark:border-zinc-800 text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
-                <div className="font-semibold text-sm text-zinc-900 dark:text-white mb-1">
-                  Статус защиты:{' '}
-                  {settings?.hasPassword ? (
-                    <span className="text-emerald-600 dark:text-emerald-400">Пароль включён</span>
-                  ) : (
-                    <span className="text-amber-600 dark:text-amber-400">Без пароля (быстрый личный доступ)</span>
-                  )}
+            <div className="space-y-5">
+              {/* Security score & checklist */}
+              <div className="p-4 rounded-2xl bg-zinc-50 dark:bg-zinc-900/70 border border-zinc-200/70 dark:border-zinc-800">
+                <div className="flex items-center justify-between mb-2.5">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className={`w-5 h-5 ${securityScore >= 75 ? 'text-emerald-500' : 'text-amber-500'}`} />
+                    <span className="text-sm font-bold text-zinc-900 dark:text-white">
+                      Уровень защиты: {securityScore}%
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-zinc-200/80 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300">
+                    {securityScore === 100 ? 'Максимальный' : securityScore >= 50 ? 'Средний' : 'Базовый'}
+                  </span>
                 </div>
-                Если вы открываете доступ к своему Диску через интернет или локальную сеть, рекомендуем установить личный пароль.
+                <div className="w-full h-2 rounded-full bg-zinc-200 dark:bg-zinc-800 overflow-hidden mb-3">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      securityScore >= 75 ? 'bg-emerald-500' : 'bg-yd-yellow'
+                    }`}
+                    style={{ width: `${securityScore}%` }}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+                  {securityChecks.map((c) => (
+                    <div key={c.label} className="flex items-center gap-1.5">
+                      <span
+                        className={`w-4 h-4 rounded-full flex items-center justify-center text-[10px] shrink-0 ${
+                          c.ok
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-400'
+                        }`}
+                      >
+                        {c.ok ? '✓' : '·'}
+                      </span>
+                      <span className={c.ok ? 'text-zinc-800 dark:text-zinc-200' : 'text-zinc-400'}>
+                        {c.label}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
 
-              {settings?.envPasswordLocked ? (
-                <p className="text-xs text-zinc-500">
-                  Пароль задан через переменную окружения <code>AUTH_PASSWORD</code> в файле <code>.env</code>. Изменить его можно там.
-                </p>
-              ) : (
-                <form onSubmit={handleSetPassword} className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-medium text-zinc-500 mb-1.5">
-                      {settings?.hasPassword ? 'Изменить пароль' : 'Задать личный пароль (от 4 символов)'}
-                    </label>
+              {/* Password section */}
+              <div className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 space-y-3">
+                <div className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-white">
+                  <Lock className="w-4 h-4 text-amber-500" />
+                  <span>Личный пароль (PBKDF2 / scrypt)</span>
+                </div>
+                {settings?.envPasswordLocked ? (
+                  <p className="text-xs text-zinc-500">
+                    Пароль задан через переменную окружения <code>AUTH_PASSWORD</code> в <code>.env</code>.
+                  </p>
+                ) : (
+                  <form onSubmit={handleSetPassword} className="space-y-3">
                     <input
                       type="password"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="Введите новый пароль..."
+                      placeholder={settings?.hasPassword ? 'Новый пароль (от 4 символов)...' : 'Придумайте пароль (от 4 символов)...'}
                       className="w-full px-3.5 py-2.5 text-sm rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
                     />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="submit"
-                      disabled={busy || newPassword.trim().length < 4}
-                      className="px-5 py-2.5 rounded-xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900 font-semibold text-sm transition disabled:opacity-50"
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={busy || newPassword.trim().length < 4}
+                        className="px-4 py-2 rounded-xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900 font-semibold text-xs sm:text-sm transition disabled:opacity-50"
+                      >
+                        {settings?.hasPassword ? 'Сменить пароль' : 'Установить пароль'}
+                      </button>
+                      {settings?.hasPassword && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={handleRemovePassword}
+                          className="px-4 py-2 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400 text-xs sm:text-sm font-medium transition"
+                        >
+                          Отключить пароль
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
+              </div>
+
+              {/* AES-256-GCM Encryption (Local mode) */}
+              {isLocalMode && (
+                <div className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-white">
+                      <KeyRound className="w-4 h-4 text-emerald-500" />
+                      <span>Шифрование файлов AES-256-GCM</span>
+                    </div>
+                    <span
+                      className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${
+                        settings?.encryptionEnabled
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500'
+                      }`}
                     >
-                      Установить пароль
+                      {settings?.encryptionEnabled ? 'Включено' : 'Выключено'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-500 leading-relaxed">
+                    Каждый файл шифруется уникальным ключом AES-256-GCM прямо на устройстве. Без вашего пароля файлы невозможно прочитать даже из базы браузера.
+                  </p>
+                  {settings?.encryptionEnabled ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleToggleEncryption(false)}
+                      className="px-4 py-2 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-semibold transition"
+                    >
+                      {busy ? 'Расшифровка...' : 'Отключить шифрование'}
                     </button>
-                    {settings?.hasPassword && (
+                  ) : (
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="password"
+                        value={confirmEncPass}
+                        onChange={(e) => setConfirmEncPass(e.target.value)}
+                        placeholder={
+                          settings?.hasPassword
+                            ? 'Введите ваш пароль для включения AES-256...'
+                            : 'Сначала установите пароль выше'
+                        }
+                        disabled={!settings?.hasPassword}
+                        className="flex-1 px-3.5 py-2 text-xs sm:text-sm rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400 disabled:opacity-50"
+                      />
                       <button
                         type="button"
-                        disabled={busy}
-                        onClick={handleRemovePassword}
-                        className="px-4 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400 text-sm font-medium transition"
+                        disabled={busy || !settings?.hasPassword || !confirmEncPass}
+                        onClick={() => handleToggleEncryption(true)}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold transition disabled:opacity-50 shrink-0"
                       >
-                        Отключить пароль
+                        {busy ? 'Шифрование...' : 'Включить AES-256'}
                       </button>
-                    )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Auto-lock timer */}
+              {settings?.hasPassword && (
+                <div className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Timer className="w-4 h-4 text-blue-500 shrink-0" />
+                    <div>
+                      <div className="text-sm font-bold text-zinc-900 dark:text-white">Автоблокировка</div>
+                      <div className="text-[11px] text-zinc-500">Блокирует диск и очищает ключи при бездействии</div>
+                    </div>
                   </div>
-                </form>
+                  <select
+                    value={autoLockMinutes}
+                    onChange={(e) => handleAutoLockChange(Number(e.target.value))}
+                    className="px-3 py-2 text-xs font-medium rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
+                  >
+                    {AUTOLOCK_OPTIONS.map((o) => (
+                      <option key={o.min} value={o.min}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Encrypted Vault Backup & Restore (.kiravault) */}
+              {isLocalMode && (
+                <div className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 space-y-3">
+                  <div className="text-sm font-bold text-zinc-900 dark:text-white">
+                    Зашифрованная резервная копия (.kiravault)
+                  </div>
+                  <p className="text-xs text-zinc-500 leading-relaxed">
+                    Сохраните все файлы в один зашифрованный файл AES-256-GCM, чтобы не потерять данные при очистке браузера или легко перенести их с телефона на компьютер.
+                  </p>
+
+                  <form onSubmit={handleExportBackup} className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="password"
+                      value={backupPassword}
+                      onChange={(e) => setBackupPassword(e.target.value)}
+                      placeholder="Пароль для бэкапа (от 4 символов)..."
+                      className="flex-1 px-3.5 py-2 text-xs sm:text-sm rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy || backupPassword.length < 4}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900 text-xs sm:text-sm font-semibold transition disabled:opacity-50 shrink-0"
+                    >
+                      <Download className="w-4 h-4" />
+                      Скачать копию
+                    </button>
+                  </form>
+
+                  <div className="pt-2 border-t border-zinc-100 dark:border-zinc-800 flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="password"
+                      value={restorePassword}
+                      onChange={(e) => setRestorePassword(e.target.value)}
+                      placeholder="Пароль от .kiravault для восстановления..."
+                      className="flex-1 px-3.5 py-2 text-xs sm:text-sm rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
+                    />
+                    <input
+                      ref={restoreInputRef}
+                      type="file"
+                      accept=".kiravault"
+                      className="hidden"
+                      onChange={(e) => {
+                        handleImportBackupFile(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={busy || restorePassword.length < 4}
+                      onClick={() => restoreInputRef.current?.click()}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-zinc-900 dark:bg-zinc-700 hover:bg-zinc-800 text-white text-xs sm:text-sm font-semibold transition disabled:opacity-50 shrink-0"
+                    >
+                      <Upload className="w-4 h-4" />
+                      Восстановить
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
           )}

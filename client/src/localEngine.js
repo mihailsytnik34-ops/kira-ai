@@ -1,7 +1,23 @@
+import {
+  hashPasswordPBKDF2,
+  verifyPasswordPBKDF2,
+  deriveAesKey,
+  randomSaltBase64,
+  encryptBlobRecord,
+  decryptBlobRecord,
+  createEncryptedVaultBackup,
+  decryptVaultBackup,
+  blobToBase64,
+  base64ToBlob
+} from './utils/crypto';
+
 const DB_NAME = 'kira_disk_local_v1';
 const DB_VERSION = 1;
 const META_STORE = 'meta';
 const BLOB_STORE = 'blobs';
+const ATTEMPTS_KEY = 'kira_local_login_attempts';
+const MAX_ATTEMPTS = 5;
+const LOCKOUT_MS = 60 * 1000;
 
 const SAMPLE_SVG_MOUNTAIN = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800">
   <defs>
@@ -70,7 +86,7 @@ const SAMPLE_SVG_MINIMAL = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
   <rect x="584" y="390" width="332" height="18" rx="9" fill="#27272a"/>
   <rect x="584" y="390" width="220" height="18" rx="9" fill="#ffdb4d"/>
   <text x="584" y="475" fill="#e4e4e7" font-family="system-ui, sans-serif" font-size="32" font-weight="700">2 ТБ Личное облако</text>
-  <text x="584" y="520" fill="#a1a1aa" font-family="system-ui, sans-serif" font-size="22">Без подписок и ограничений</text>
+  <text x="584" y="520" fill="#a1a1aa" font-family="system-ui, sans-serif" font-size="22">Шифрование AES-256-GCM</text>
 </svg>`;
 
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'bmp', 'avif', 'ico']);
@@ -132,15 +148,7 @@ function uniqueName(name, siblingSet, isFolder = false) {
   return `${base} (${n})${ext}`;
 }
 
-async function sha256(str) {
-  const buf = new TextEncoder().encode(str);
-  const hash = await crypto.subtle.digest('SHA-256', buf);
-  return Array.from(new Uint8Array(hash))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-// Tiny pure-JS ZIP builder (STORE mode) for browser multi-file download
+// Tiny pure-JS ZIP builder (STORE mode)
 const crcTable = (() => {
   const t = new Uint32Array(256);
   for (let i = 0; i < 256; i++) {
@@ -173,8 +181,8 @@ function buildZipBlob(entries) {
     const lv = new DataView(lh);
     lv.setUint32(0, 0x04034b50, true);
     lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0x0800, true); // UTF-8
-    lv.setUint16(8, 0, true); // store
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
     lv.setUint32(14, crc, true);
     lv.setUint32(18, size, true);
     lv.setUint32(22, size, true);
@@ -257,8 +265,35 @@ async function idbDelete(storeName, key) {
   });
 }
 
+// In-memory sensitive session state (wiped on lock/logout)
 const blobUrlCache = new Map();
 let stateCache = null;
+let activeAesKey = null;
+
+function wipeMemorySession() {
+  activeAesKey = null;
+  for (const url of blobUrlCache.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {}
+  }
+  blobUrlCache.clear();
+}
+
+async function storeBlobRaw(blobId, plainBlob, state) {
+  if (state.settings.encryptionEnabled && activeAesKey) {
+    const encRecord = await encryptBlobRecord(plainBlob, activeAesKey);
+    await idbPut(BLOB_STORE, blobId, encRecord);
+  } else {
+    await idbPut(BLOB_STORE, blobId, plainBlob);
+  }
+}
+
+async function readBlobDecrypted(blobId) {
+  const rec = await idbGet(BLOB_STORE, blobId);
+  if (!rec) return null;
+  return decryptBlobRecord(rec, activeAesKey);
+}
 
 async function loadState() {
   if (stateCache) return stateCache;
@@ -270,7 +305,10 @@ async function loadState() {
         ownerName: 'Личное хранилище',
         quotaGb: 2048,
         quotaMode: 'custom',
+        autoLockMinutes: 0,
         passwordHash: null,
+        encryptionEnabled: false,
+        encryptionSalt: null,
         seeded: false
       },
       items: {}
@@ -279,9 +317,14 @@ async function loadState() {
     await seedInitial(state);
     await saveState();
   } else {
+    state.settings = {
+      autoLockMinutes: 0,
+      encryptionEnabled: false,
+      encryptionSalt: null,
+      ...state.settings
+    };
     stateCache = state;
   }
-  // Request persistent storage so the browser won't auto-evict files
   navigator.storage?.persist?.().catch(() => {});
   return stateCache;
 }
@@ -293,7 +336,7 @@ async function saveState() {
 
 async function putBlobItem(state, { name, parentId, mimeType, blob }) {
   const blobId = uid();
-  await idbPut(BLOB_STORE, blobId, blob);
+  await storeBlobRaw(blobId, blob, state);
   const now = Date.now();
   const item = {
     id: uid(),
@@ -347,18 +390,11 @@ async function seedInitial(state) {
 
 Сайт работает постоянно и доступен с **телефона и компьютера** прямо в браузере (можно добавить на главный экран как приложение!).
 
-## Что уже доступно:
-- **Загрузка любых файлов и папок** (фото, видео, музыка, документы, архивы).
-- **Просмотр и редактирование** прямо в браузере — нажмите «Редактировать» сверху, чтобы изменить этот текст.
-- **Фотогалерея**, Избранное, Поиск, Корзина и скачивание архивом (.zip).
-- **Защита личным паролем** в разделе «Настройки».
-
-## Общие файлы между телефоном и ПК + несколько терабайт места:
-Сейчас активен **Автономный режим (память этого устройства)** — файлы сохраняются в локальном хранилище браузера (IndexedDB) без интернета и серверов.
-
-Чтобы файлы **автоматически синхронизировались между телефоном и компьютером** и хранились на большом диске (1–10 ТБ):
-1. Запустите сервер Kira Диск на своём ПК (файл \`start.bat\`) или VPS.
-2. Откройте вверху **Настройки → Синхронизация (Сервер)** и вставьте адрес вашего сервера.
+## Безопасность и защита данных:
+- **Шифрование файлов AES-256-GCM** — включите в «Настройки → Защита», чтобы все файлы хранились в зашифрованном виде.
+- **Пароль PBKDF2 (150 000 итераций)** + защита от подбора пароля (блокировка после 5 неверных попыток).
+- **Автоблокировка** при бездействии (1–30 мин) с мгновенной очисткой ключей из памяти.
+- **Зашифрованная резервная копия (.kiravault)** — переносите все файлы между телефоном и компьютером в одном защищённом файле!
 `;
 
   const syncGuide = `# Как синхронизировать телефон и компьютер (1–10 ТБ)
@@ -368,8 +404,8 @@ async function seedInitial(state) {
    STORAGE_DIR=D:\\KiraDiskStorage
    STORAGE_QUOTA_GB=auto
 3. Запустите \`start.bat\` (Windows) или \`docker compose up -d\`.
-4. Чтобы открывать сервер с телефона из любой точки мира, включите бесплатный **Cloudflare Tunnel** (\`cloudflared tunnel --url http://localhost:3000\`) или **Tailscale**.
-5. Вставьте полученный HTTPS-адрес в **Настройки → Синхронизация (Сервер)** на телефоне и ПК — оба устройства начнут работать с одним общим хранилищем!
+4. Для доступа с телефона из любой точки мира включите бесплатный **Cloudflare Tunnel** или **Tailscale**.
+5. Вставьте полученный адрес в **Настройки → Синхронизация**.
 `;
 
   const f1 = await putBlobItem(state, {
@@ -494,6 +530,7 @@ function serialize(state, it) {
     createdAt: it.createdAt,
     updatedAt: it.updatedAt,
     blobId: it.blobId || null,
+    encrypted: Boolean(state.settings.encryptionEnabled),
     share: null
   };
   if (it.type === 'folder') {
@@ -504,12 +541,24 @@ function serialize(state, it) {
   return out;
 }
 
+function getAttempts() {
+  try {
+    return JSON.parse(localStorage.getItem(ATTEMPTS_KEY) || '{"count":0,"lockedUntil":0}');
+  } catch {
+    return { count: 0, lockedUntil: 0 };
+  }
+}
+
+function setAttempts(obj) {
+  localStorage.setItem(ATTEMPTS_KEY, JSON.stringify(obj));
+}
+
 export async function getLocalBlobUrl(itemId) {
   const state = await loadState();
   const it = state.items[itemId];
   if (!it || !it.blobId) return '';
   if (blobUrlCache.has(it.blobId)) return blobUrlCache.get(it.blobId);
-  const blob = await idbGet(BLOB_STORE, it.blobId);
+  const blob = await readBlobDecrypted(it.blobId);
   if (!blob) return '';
   const url = URL.createObjectURL(blob);
   blobUrlCache.set(it.blobId, url);
@@ -525,17 +574,42 @@ async function warmImageUrls(items) {
     items
       .filter((i) => i.type === 'file' && i.category === 'image' && i.blobId && !blobUrlCache.has(i.blobId))
       .map(async (i) => {
-        const blob = await idbGet(BLOB_STORE, i.blobId);
-        if (blob) blobUrlCache.set(i.blobId, URL.createObjectURL(blob));
+        try {
+          const blob = await readBlobDecrypted(i.blobId);
+          if (blob) blobUrlCache.set(i.blobId, URL.createObjectURL(blob));
+        } catch {}
       })
   );
+}
+
+async function reencryptAllBlobs(state, targetEncrypt, newKey) {
+  const allFiles = Object.values(state.items).filter((i) => i.type === 'file' && i.blobId);
+  for (const f of allFiles) {
+    const plainBlob = await readBlobDecrypted(f.blobId);
+    if (!plainBlob) continue;
+    if (targetEncrypt && newKey) {
+      const enc = await encryptBlobRecord(plainBlob, newKey);
+      await idbPut(BLOB_STORE, f.blobId, enc);
+    } else {
+      await idbPut(BLOB_STORE, f.blobId, plainBlob);
+    }
+  }
+  // Clear cached URLs so they refresh cleanly
+  for (const url of blobUrlCache.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {}
+  }
+  blobUrlCache.clear();
 }
 
 export const localEngine = {
   async authStatus() {
     const state = await loadState();
     const hasPassword = Boolean(state.settings.passwordHash);
-    const unlocked = !hasPassword || sessionStorage.getItem('kira_local_unlocked') === '1';
+    const encEnabled = Boolean(state.settings.encryptionEnabled);
+    // If AES encryption is enabled, user MUST enter password each session so AES key is derived in memory
+    const unlocked = !hasPassword || (sessionStorage.getItem('kira_local_unlocked') === '1' && (!encEnabled || Boolean(activeAesKey)));
     return {
       protected: hasPassword,
       authenticated: unlocked,
@@ -544,7 +618,11 @@ export const localEngine = {
         ownerName: state.settings.ownerName,
         quotaGb: state.settings.quotaGb,
         quotaMode: state.settings.quotaMode,
-        storagePath: 'Локальное хранилище браузера (IndexedDB)',
+        autoLockMinutes: state.settings.autoLockMinutes || 0,
+        encryptionEnabled: encEnabled,
+        storagePath: encEnabled
+          ? 'Зашифрованное хранилище AES-256-GCM (IndexedDB)'
+          : 'Локальное хранилище браузера (IndexedDB)',
         hasPassword,
         envPasswordLocked: false
       }
@@ -552,17 +630,43 @@ export const localEngine = {
   },
 
   async login(password) {
-    const state = await loadState();
-    const hashed = await sha256(password || '');
-    if (hashed !== state.settings.passwordHash) {
-      throw new Error('Неверный пароль');
+    const att = getAttempts();
+    if (att.lockedUntil && Date.now() < att.lockedUntil) {
+      const sec = Math.ceil((att.lockedUntil - Date.now()) / 1000);
+      throw new Error(`Слишком много попыток. Повторите через ${sec} сек.`);
     }
+
+    const state = await loadState();
+    const ok = await verifyPasswordPBKDF2(password || '', state.settings.passwordHash);
+    if (!ok) {
+      const nextCount = (att.lockedUntil && Date.now() >= att.lockedUntil ? 0 : att.count) + 1;
+      if (nextCount >= MAX_ATTEMPTS) {
+        setAttempts({ count: nextCount, lockedUntil: Date.now() + LOCKOUT_MS });
+        throw new Error('Неверный пароль. Вход заблокирован на 60 сек.');
+      }
+      setAttempts({ count: nextCount, lockedUntil: 0 });
+      throw new Error(`Неверный пароль (осталось попыток: ${MAX_ATTEMPTS - nextCount})`);
+    }
+
+    setAttempts({ count: 0, lockedUntil: 0 });
+
+    // Upgrade legacy SHA-256 password hash transparently to PBKDF2
+    if (state.settings.passwordHash && !state.settings.passwordHash.startsWith('pbkdf2:')) {
+      state.settings.passwordHash = await hashPasswordPBKDF2(password);
+      await saveState();
+    }
+
+    if (state.settings.encryptionEnabled && state.settings.encryptionSalt) {
+      activeAesKey = await deriveAesKey(password, state.settings.encryptionSalt);
+    }
+
     sessionStorage.setItem('kira_local_unlocked', '1');
     return { ok: true, authenticated: true };
   },
 
   async logout() {
     sessionStorage.removeItem('kira_local_unlocked');
+    wipeMemorySession();
     return { ok: true };
   },
 
@@ -690,7 +794,7 @@ export const localEngine = {
     const state = await loadState();
     const it = state.items[id];
     if (!it || !it.blobId) throw new Error('Файл не найден');
-    const blob = await idbGet(BLOB_STORE, it.blobId);
+    const blob = await readBlobDecrypted(it.blobId);
     const content = blob ? await blob.text() : '';
     return { content, item: serialize(state, it) };
   },
@@ -700,7 +804,7 @@ export const localEngine = {
     const it = state.items[id];
     if (!it || !it.blobId) throw new Error('Файл не найден');
     const blob = new Blob([content ?? ''], { type: it.mimeType || 'text/plain;charset=utf-8' });
-    await idbPut(BLOB_STORE, it.blobId, blob);
+    await storeBlobRaw(it.blobId, blob, state);
     if (blobUrlCache.has(it.blobId)) {
       URL.revokeObjectURL(blobUrlCache.get(it.blobId));
       blobUrlCache.delete(it.blobId);
@@ -718,7 +822,7 @@ export const localEngine = {
 
     if (relativePath) {
       const parts = relativePath.split(/[\\/]/).filter(Boolean);
-      parts.pop(); // remove filename
+      parts.pop();
       for (const seg of parts) {
         const cleanSeg = sanitizeName(seg);
         const existing = Object.values(state.items).find(
@@ -807,7 +911,7 @@ export const localEngine = {
         for (const ch of children) await cloneRec(ch, folder.id);
         return folder;
       } else {
-        const blob = await idbGet(BLOB_STORE, item.blobId);
+        const blob = await readBlobDecrypted(item.blobId);
         return putBlobItem(state, {
           name: newName,
           parentId: pid || null,
@@ -901,7 +1005,7 @@ export const localEngine = {
       if (!item) return;
       const entryName = prefix ? `${prefix}/${item.name}` : item.name;
       if (item.type === 'file') {
-        const blob = await idbGet(BLOB_STORE, item.blobId);
+        const blob = await readBlobDecrypted(item.blobId);
         const buf = blob ? await blob.arrayBuffer() : new ArrayBuffer(0);
         entries.push({ name: entryName, data: new Uint8Array(buf) });
       } else {
@@ -950,7 +1054,9 @@ export const localEngine = {
       if (est && est.quota) {
         hostDisk = {
           supported: true,
-          path: 'Локальная память устройства (IndexedDB)',
+          path: state.settings.encryptionEnabled
+            ? 'Зашифрованное локальное хранилище (AES-256-GCM)'
+            : 'Локальная память устройства (IndexedDB)',
           total: est.quota,
           used: est.usage || 0,
           available: Math.max(0, est.quota - (est.usage || 0))
@@ -983,21 +1089,169 @@ export const localEngine = {
     };
   },
 
-  async updateSettings({ diskName, ownerName, quotaGb, quotaMode, newPassword, removePassword }) {
+  async updateSettings({
+    diskName,
+    ownerName,
+    quotaGb,
+    quotaMode,
+    autoLockMinutes,
+    newPassword,
+    removePassword,
+    enableEncryption,
+    encryptionPassword
+  }) {
     const state = await loadState();
     if (diskName && diskName.trim()) state.settings.diskName = diskName.trim().slice(0, 60);
     if (ownerName && ownerName.trim()) state.settings.ownerName = ownerName.trim().slice(0, 60);
     if (quotaMode === 'auto' || quotaMode === 'custom') state.settings.quotaMode = quotaMode;
     if (quotaGb !== undefined && Number(quotaGb) >= 10) state.settings.quotaGb = Number(quotaGb);
+    if (autoLockMinutes !== undefined) {
+      const m = Number(autoLockMinutes);
+      if (Number.isFinite(m) && m >= 0 && m <= 240) state.settings.autoLockMinutes = m;
+    }
+
     if (removePassword) {
+      if (state.settings.encryptionEnabled) {
+        await reencryptAllBlobs(state, false, null);
+      }
       state.settings.passwordHash = null;
+      state.settings.encryptionEnabled = false;
+      state.settings.encryptionSalt = null;
+      activeAesKey = null;
       sessionStorage.removeItem('kira_local_unlocked');
     } else if (newPassword && newPassword.trim().length >= 4) {
-      state.settings.passwordHash = await sha256(newPassword.trim());
+      const cleanPass = newPassword.trim();
+      const newHash = await hashPasswordPBKDF2(cleanPass);
+      if (state.settings.encryptionEnabled) {
+        const newSalt = randomSaltBase64(16);
+        const newKey = await deriveAesKey(cleanPass, newSalt);
+        await reencryptAllBlobs(state, true, newKey);
+        state.settings.encryptionSalt = newSalt;
+        activeAesKey = newKey;
+      }
+      state.settings.passwordHash = newHash;
       sessionStorage.setItem('kira_local_unlocked', '1');
     }
+
+    if (enableEncryption === true) {
+      if (!state.settings.passwordHash) {
+        throw new Error('Сначала установите личный пароль, затем включите шифрование');
+      }
+      if (!encryptionPassword || !(await verifyPasswordPBKDF2(encryptionPassword, state.settings.passwordHash))) {
+        throw new Error('Введите текущий пароль для подтверждения шифрования AES-256');
+      }
+      const salt = randomSaltBase64(16);
+      const key = await deriveAesKey(encryptionPassword, salt);
+      await reencryptAllBlobs(state, true, key);
+      state.settings.encryptionSalt = salt;
+      state.settings.encryptionEnabled = true;
+      activeAesKey = key;
+      sessionStorage.setItem('kira_local_unlocked', '1');
+    } else if (enableEncryption === false && state.settings.encryptionEnabled) {
+      await reencryptAllBlobs(state, false, null);
+      state.settings.encryptionEnabled = false;
+      state.settings.encryptionSalt = null;
+      activeAesKey = null;
+    }
+
     await saveState();
     const st = await this.authStatus();
     return { settings: st.settings };
+  },
+
+  async exportEncryptedBackup(backupPassword) {
+    const state = await loadState();
+    const activeItems = Object.values(state.items).filter((i) => !isEffectivelyTrashed(state, i));
+    const filesPayload = [];
+
+    for (const it of activeItems) {
+      if (it.type === 'folder') {
+        filesPayload.push({ ...it, dataB64: null });
+      } else {
+        const blob = await readBlobDecrypted(it.blobId);
+        const dataB64 = blob ? await blobToBase64(blob) : '';
+        filesPayload.push({ ...it, dataB64 });
+      }
+    }
+
+    const vaultBlob = await createEncryptedVaultBackup(
+      {
+        version: 1,
+        exportedAt: Date.now(),
+        diskName: state.settings.diskName,
+        items: filesPayload
+      },
+      backupPassword
+    );
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const url = URL.createObjectURL(vaultBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Kira-Disk-Backup-${dateTag}.kiravault`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return { count: activeItems.length };
+  },
+
+  async importEncryptedBackup(file, backupPassword) {
+    const payload = await decryptVaultBackup(file, backupPassword);
+    if (!payload || !Array.isArray(payload.items)) {
+      throw new Error('Резервная копия повреждена или пуста');
+    }
+    const state = await loadState();
+    const idMap = new Map();
+
+    // First pass: create folders inside a dedicated restore folder so existing data isn't overwritten
+    const dateTag = new Date().toLocaleDateString('ru-RU');
+    const restoreRoot = await this.createFolder(`Восстановлено ${dateTag}`, null);
+
+    const folders = payload.items.filter((i) => i.type === 'folder');
+    const files = payload.items.filter((i) => i.type === 'file');
+
+    // Create folders in topological order
+    let pending = [...folders];
+    let guard = 0;
+    while (pending.length > 0 && guard < 20) {
+      guard++;
+      const nextPending = [];
+      for (const f of pending) {
+        if (!f.parentId || idMap.has(f.parentId)) {
+          const parentId = f.parentId ? idMap.get(f.parentId) : restoreRoot.item.id;
+          const created = await this.createFolder(f.name, parentId);
+          idMap.set(f.id, created.item.id);
+        } else {
+          nextPending.push(f);
+        }
+      }
+      if (nextPending.length === pending.length) {
+        // Fallback for orphans
+        for (const f of nextPending) {
+          const created = await this.createFolder(f.name, restoreRoot.item.id);
+          idMap.set(f.id, created.item.id);
+        }
+        break;
+      }
+      pending = nextPending;
+    }
+
+    // Second pass: restore files
+    let restoredFiles = 0;
+    for (const f of files) {
+      const parentId = f.parentId && idMap.has(f.parentId) ? idMap.get(f.parentId) : restoreRoot.item.id;
+      const blob = base64ToBlob(f.dataB64 || '', f.mimeType || 'application/octet-stream');
+      await putBlobItem(state, {
+        name: f.name,
+        parentId,
+        mimeType: f.mimeType || 'application/octet-stream',
+        blob
+      });
+      restoredFiles++;
+    }
+
+    await saveState();
+    return { restoredFiles, folderName: restoreRoot.item.name };
   }
 };

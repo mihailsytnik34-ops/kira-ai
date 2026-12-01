@@ -2,6 +2,8 @@ const crypto = require('crypto');
 
 const COOKIE_NAME = 'kira_disk_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_MS = 1000 * 60 * 3; // 3 minutes
 
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -33,6 +35,47 @@ function parseCookies(cookieHeader = '') {
 }
 
 function createAuthManager(store) {
+  const loginAttempts = new Map(); // ip -> { count, lockedUntil }
+
+  function getClientKey(req) {
+    return (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown')
+      .toString()
+      .split(',')[0]
+      .trim();
+  }
+
+  function checkRateLimit(req) {
+    const key = getClientKey(req);
+    const rec = loginAttempts.get(key);
+    if (!rec) return { allowed: true };
+    if (rec.lockedUntil && Date.now() < rec.lockedUntil) {
+      const retryAfterSec = Math.ceil((rec.lockedUntil - Date.now()) / 1000);
+      return { allowed: false, retryAfterSec };
+    }
+    if (rec.lockedUntil && Date.now() >= rec.lockedUntil) {
+      loginAttempts.delete(key);
+    }
+    return { allowed: true };
+  }
+
+  function recordFailedAttempt(req) {
+    const key = getClientKey(req);
+    const rec = loginAttempts.get(key) || { count: 0, lockedUntil: 0 };
+    rec.count += 1;
+    if (rec.count >= MAX_LOGIN_ATTEMPTS) {
+      rec.lockedUntil = Date.now() + LOCKOUT_MS;
+    }
+    loginAttempts.set(key, rec);
+    return {
+      remaining: Math.max(0, MAX_LOGIN_ATTEMPTS - rec.count),
+      lockedUntil: rec.lockedUntil
+    };
+  }
+
+  function clearAttempts(req) {
+    loginAttempts.delete(getClientKey(req));
+  }
+
   function getSecret() {
     if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
       return process.env.SESSION_SECRET;
@@ -83,20 +126,36 @@ function createAuthManager(store) {
     }
   }
 
+  function extractToken(req) {
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      return authHeader.slice(7).trim();
+    }
+    if (req.query && typeof req.query.auth === 'string' && req.query.auth) {
+      return req.query.auth;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    return cookies[COOKIE_NAME] || null;
+  }
+
   function isAuthenticated(req) {
     if (!isPasswordProtected()) return true;
-    const cookies = parseCookies(req.headers.cookie);
-    const token = cookies[COOKIE_NAME];
+    const token = extractToken(req);
     const payload = verifyToken(token);
     return Boolean(payload && payload.scope === 'owner');
   }
 
+  function createSessionToken() {
+    return signToken({ scope: 'owner', iat: Date.now(), exp: Date.now() + SESSION_TTL_MS });
+  }
+
   function issueSessionCookie(res) {
-    const token = signToken({ scope: 'owner', iat: Date.now(), exp: Date.now() + SESSION_TTL_MS });
+    const token = createSessionToken();
     res.setHeader(
       'Set-Cookie',
       `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`
     );
+    return token;
   }
 
   function clearSessionCookie(res) {
@@ -122,6 +181,9 @@ function createAuthManager(store) {
     verifyPassword,
     isPasswordProtected,
     checkMasterPassword,
+    checkRateLimit,
+    recordFailedAttempt,
+    clearAttempts,
     isAuthenticated,
     issueSessionCookie,
     clearSessionCookie,

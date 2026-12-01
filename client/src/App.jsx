@@ -532,10 +532,35 @@ function DiskWorkspace() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [items, selectedItems, activeView, previewItem, createModal, settingsOpen, shareItem, moveItemIds]);
 
-  const handleLogout = async () => {
+  const handleLogout = useCallback(async () => {
     await api.logout();
+    setPreviewItem(null);
+    setSettingsOpen(false);
     setAuthenticated(false);
-  };
+  }, []);
+
+  // Auto-lock timer when idle (if password & autoLockMinutes enabled)
+  useEffect(() => {
+    const mins = settings?.autoLockMinutes || 0;
+    if (!authenticated || !settings?.hasPassword || mins <= 0) return;
+
+    let timer = null;
+    const resetTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        handleLogout();
+      }, mins * 60 * 1000);
+    };
+
+    const events = ['pointerdown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
+    resetTimer();
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetTimer));
+    };
+  }, [authenticated, settings?.hasPassword, settings?.autoLockMinutes, handleLogout]);
 
   if (!authChecked) {
     return (
@@ -956,6 +981,9 @@ function DiskWorkspace() {
           onDeleteItem={async (item) => {
             await handleTrash([item.id]);
             fetchStorage();
+          }}
+          onDataRestored={() => {
+            refreshAll();
           }}
         />
       )}
