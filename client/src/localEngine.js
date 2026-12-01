@@ -10,6 +10,7 @@ import {
   blobToBase64,
   base64ToBlob
 } from './utils/crypto';
+import { exportExtraAppState, importExtraAppState } from './utils/organizerStore';
 
 const DB_NAME = 'kira_disk_local_v1';
 const DB_VERSION = 1;
@@ -1210,10 +1211,11 @@ export const localEngine = {
 
     const vaultBlob = await createEncryptedVaultBackup(
       {
-        version: 1,
+        version: 2,
         exportedAt: Date.now(),
         diskName: state.settings.diskName,
-        items: filesPayload
+        items: filesPayload,
+        extraState: exportExtraAppState()
       },
       backupPassword
     );
@@ -1283,6 +1285,10 @@ export const localEngine = {
         blob
       });
       restoredFiles++;
+    }
+
+    if (payload.extraState) {
+      importExtraAppState(payload.extraState);
     }
 
     await saveState();

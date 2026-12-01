@@ -1,25 +1,83 @@
-import React, { useMemo } from 'react';
-import { Play, Star, Check } from 'lucide-react';
+import React, { useMemo, useState, useEffect } from 'react';
+import { Play, Star, Check, SlidersHorizontal, Calendar } from 'lucide-react';
 import { api } from '../api';
 import { formatDayGroup, formatBytes } from '../utils/format';
 
-export function PhotoGallery({ items, selectedIds, onSelect, onOpen, onContextMenu }) {
+function PhotoThumb({ item }) {
+  const [url, setUrl] = useState(() => api.rawUrl(item) || '');
+  useEffect(() => {
+    let active = true;
+    api.resolveFileUrl(item).then((u) => {
+      if (active && u) setUrl(u);
+    });
+    return () => {
+      active = false;
+    };
+  }, [item.id]);
+
+  if (!url) return <div className="w-full h-full bg-zinc-200 dark:bg-zinc-800 animate-pulse" />;
+  return (
+    <img
+      src={url}
+      alt={item.name}
+      loading="lazy"
+      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+    />
+  );
+}
+
+function formatMonthGroup(ts) {
+  if (!ts) return 'Без даты';
+  return new Date(ts).toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
+}
+
+export function PhotoGallery({ items, selectedIds, onSelect, onOpen, onContextMenu, onEditPhoto }) {
+  const [groupMode, setGroupMode] = useState('day'); // day | month
+
   const groups = useMemo(() => {
     const map = new Map();
-    for (const item of items) {
-      const label = formatDayGroup(item.createdAt || item.updatedAt);
+    const sorted = [...items].sort((a, b) => (b.createdAt || b.updatedAt || 0) - (a.createdAt || a.updatedAt || 0));
+    for (const item of sorted) {
+      const ts = item.createdAt || item.updatedAt;
+      const label = groupMode === 'month' ? formatMonthGroup(ts) : formatDayGroup(ts);
       if (!map.has(label)) map.set(label, []);
       map.get(label).push(item);
     }
     return Array.from(map.entries());
-  }, [items]);
+  }, [items, groupMode]);
 
   return (
     <div className="p-4 lg:px-6 space-y-6">
-      {groups.map(([dayLabel, groupItems]) => (
-        <section key={dayLabel}>
-          <h3 className="text-sm font-semibold text-zinc-700 dark:text-zinc-300 mb-3 flex items-center gap-2">
-            <span>{dayLabel}</span>
+      {/* Timeline mode bar */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs text-zinc-500">
+          <Calendar className="w-4 h-4 text-amber-500" />
+          <span>Лента медиа: {items.length}</span>
+        </div>
+        <div className="flex items-center gap-1 bg-zinc-100 dark:bg-zinc-800 p-1 rounded-xl text-xs">
+          <button
+            onClick={() => setGroupMode('day')}
+            className={`px-2.5 py-1 rounded-lg font-semibold transition ${
+              groupMode === 'day' ? 'bg-yd-yellow text-zinc-900' : 'text-zinc-500'
+            }`}
+          >
+            По дням
+          </button>
+          <button
+            onClick={() => setGroupMode('month')}
+            className={`px-2.5 py-1 rounded-lg font-semibold transition ${
+              groupMode === 'month' ? 'bg-yd-yellow text-zinc-900' : 'text-zinc-500'
+            }`}
+          >
+            По месяцам
+          </button>
+        </div>
+      </div>
+
+      {groups.map(([groupLabel, groupItems]) => (
+        <section key={groupLabel}>
+          <h3 className="text-sm font-bold text-zinc-700 dark:text-zinc-300 mb-3 flex items-center gap-2 capitalize">
+            <span>{groupLabel}</span>
             <span className="text-xs font-normal text-zinc-400">{groupItems.length}</span>
           </h3>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-2.5">
@@ -53,16 +111,24 @@ export function PhotoGallery({ items, selectedIds, onSelect, onOpen, onContextMe
                       <span className="text-[11px] text-zinc-400 mt-0.5">{formatBytes(item.size)}</span>
                     </div>
                   ) : (
-                    <img
-                      src={api.rawUrl(item)}
-                      alt={item.name}
-                      loading="lazy"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
+                    <PhotoThumb item={item} />
                   )}
 
-                  <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/70 via-black/25 to-transparent opacity-0 group-hover:opacity-100 transition flex items-end p-2.5">
+                  <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 via-black/30 to-transparent opacity-0 group-hover:opacity-100 transition flex items-end justify-between p-2.5 gap-1">
                     <span className="text-xs text-white font-medium truncate">{item.name}</span>
+                    {!isVideo && onEditPhoto && (
+                      <button
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          const u = await api.resolveFileUrl(item);
+                          onEditPhoto(item, u);
+                        }}
+                        title="Редактировать фото"
+                        className="p-1.5 rounded-lg bg-yd-yellow text-zinc-900 shrink-0 hover:scale-105 transition"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
 
                   <button

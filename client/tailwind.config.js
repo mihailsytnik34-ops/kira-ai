@@ -6,13 +6,13 @@ export default {
     extend: {
       colors: {
         yd: {
-          yellow: '#FFDB4D',
-          yellowHover: '#FFD01F',
+          yellow: 'rgb(var(--kira-accent) / <alpha-value>)',
+          yellowHover: 'rgb(var(--kira-accent-hover) / <alpha-value>)',
           blue: '#3B82F6',
           sidebar: '#F5F6F8',
-          darkBg: '#121418',
-          darkSidebar: '#181A20',
-          darkCard: '#20232B'
+          darkBg: 'rgb(var(--kira-dark-bg) / <alpha-value>)',
+          darkSidebar: 'rgb(var(--kira-dark-sidebar) / <alpha-value>)',
+          darkCard: 'rgb(var(--kira-dark-card) / <alpha-value>)'
         }
       },
       fontFamily: {

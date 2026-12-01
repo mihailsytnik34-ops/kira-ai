@@ -2,6 +2,39 @@
 @tailwind components;
 @tailwind utilities;
 
+:root,
+[data-accent='classic'] {
+  --kira-accent: 255 219 77;
+  --kira-accent-hover: 255 208 31;
+  --kira-dark-bg: 18 20 24;
+  --kira-dark-sidebar: 24 26 32;
+  --kira-dark-card: 32 35 43;
+}
+
+[data-accent='cyberpunk'] {
+  --kira-accent: 34 211 238;
+  --kira-accent-hover: 6 182 212;
+  --kira-dark-bg: 10 12 22;
+  --kira-dark-sidebar: 15 18 34;
+  --kira-dark-card: 23 27 48;
+}
+
+[data-accent='emerald'] {
+  --kira-accent: 52 211 153;
+  --kira-accent-hover: 16 185 129;
+  --kira-dark-bg: 13 20 18;
+  --kira-dark-sidebar: 18 28 25;
+  --kira-dark-card: 25 38 34;
+}
+
+[data-accent='amethyst'] {
+  --kira-accent: 192 132 252;
+  --kira-accent-hover: 168 85 247;
+  --kira-dark-bg: 19 15 28;
+  --kira-dark-sidebar: 26 20 38;
+  --kira-dark-card: 36 28 52;
+}
+
 @layer base {
   html,
   body,
@@ -39,4 +72,17 @@
 
 .file-card-shadow:hover {
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+}
+
+@keyframes orbPulse {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+
+.animate-orb {
+  animation: orbPulse 2.4s ease-in-out infinite;
+}
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 0.5rem);
 }

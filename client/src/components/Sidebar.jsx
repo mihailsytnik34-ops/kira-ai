@@ -16,7 +16,11 @@ import {
   FolderUp,
   Settings,
   Sparkles,
-  X
+  X,
+  LayoutGrid,
+  Mic,
+  ScanLine,
+  PenTool
 } from 'lucide-react';
 import { formatBytes, CATEGORY_COLORS } from '../utils/format';
 
@@ -25,6 +29,7 @@ const NAV_ITEMS = [
   { id: 'recent', label: 'Последние', icon: Clock },
   { id: 'photos', label: 'Фото', icon: ImageIcon },
   { id: 'music', label: 'Музыка', icon: Music },
+  { id: 'organizer', label: 'Органайзер', icon: LayoutGrid },
   { id: 'starred', label: 'Избранное', icon: Star },
   { id: 'vault', label: 'Сейф', icon: Shield },
   { id: 'shared', label: 'Общий доступ', icon: Link2 },
@@ -40,6 +45,9 @@ export function Sidebar({
   onUploadFolderClick,
   onCreateFolderClick,
   onCreateDocClick,
+  onOpenRecorder,
+  onOpenScanner,
+  onOpenSketch,
   onOpenSettings,
   onOpenKiraAI,
   mobileOpen,
@@ -193,6 +201,40 @@ export function Sidebar({
               >
                 <FilePlus2 className="w-4 h-4 text-blue-500" />
                 Текстовый документ
+              </button>
+              <div className="my-1 border-t border-zinc-200/70 dark:border-zinc-700/70" />
+              <button
+                onClick={() => {
+                  setCreateMenuOpen(false);
+                  onOpenScanner?.();
+                  onCloseMobile?.();
+                }}
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <ScanLine className="w-4 h-4 text-cyan-500" />
+                Скан документа
+              </button>
+              <button
+                onClick={() => {
+                  setCreateMenuOpen(false);
+                  onOpenRecorder?.();
+                  onCloseMobile?.();
+                }}
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <Mic className="w-4 h-4 text-rose-500" />
+                Диктофон (Whisper)
+              </button>
+              <button
+                onClick={() => {
+                  setCreateMenuOpen(false);
+                  onOpenSketch?.();
+                  onCloseMobile?.();
+                }}
+                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-sm text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <PenTool className="w-4 h-4 text-emerald-500" />
+                Рисунок / набросок
               </button>
             </div>
           )}

@@ -22,7 +22,10 @@ import {
   MessageSquare,
   Image as ImageIcon,
   Eye,
-  EyeOff
+  EyeOff,
+  PhoneCall,
+  Brain,
+  FolderKanban
 } from 'lucide-react';
 import { api } from '../api';
 import { formatBytes, CATEGORY_LABELS } from '../utils/format';
@@ -34,8 +37,19 @@ import {
   callAiProvider,
   extractActionFromReply,
   detectProviderFromKey,
-  fetchLiveGroqModels
+  fetchLiveGroqModels,
+  buildLocalOrganizationPlan
 } from '../utils/aiProviders';
+import {
+  getKiraMemory,
+  addKiraMemory,
+  removeKiraMemory,
+  clearKiraMemory,
+  addTask,
+  addExpense
+} from '../utils/organizerStore';
+import { extractTextFromPdfBlob } from '../utils/pdfReader';
+import { VoiceCallModal } from './VoiceCallModal';
 
 const CHATS_STORAGE_KEY = 'kira_ai_chats_v1';
 
@@ -155,12 +169,24 @@ function ChatMessageBody({ text }) {
 
 const QUICK_PROMPTS = [
   'Привет! Расскажи, что ты умеешь',
-  'Статус диска и место',
-  'Найди дубликаты',
-  'Создай список дел на завтра'
+  'Наведи порядок в этой папке',
+  'Добавь задачу на завтра',
+  'Статус диска и место'
 ];
 
-export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCreateNote, onCreateFolder, onRefresh }) {
+export function KiraAssistant({
+  open,
+  onClose,
+  storage,
+  items,
+  currentFolderId,
+  initialPrompt,
+  onClearInitialPrompt,
+  onOpenItem,
+  onCreateNote,
+  onCreateFolder,
+  onRefresh
+}) {
   const [config, setConfig] = useState(loadAiConfig);
   const [chats, setChats] = useState(loadChats);
   const [activeChatId, setActiveChatId] = useState(() => loadChats()[0].id);
@@ -172,11 +198,16 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
   const [chatsMenuOpen, setChatsMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerFiles, setPickerFiles] = useState([]);
-  const [attachment, setAttachment] = useState(null); // { id, name, kind: 'text'|'image', textContent?, imageBase64?, mimeType? }
+  const [attachment, setAttachment] = useState(null);
   const [expanded, setExpanded] = useState(false);
   const [listening, setListening] = useState(false);
-  const [testStatus, setTestStatus] = useState(null); // { ok, msg }
+  const [testStatus, setTestStatus] = useState(null);
   const [copiedIdx, setCopiedIdx] = useState(-1);
+  const [memoryItems, setMemoryItems] = useState(getKiraMemory);
+  const [newMemoryText, setNewMemoryText] = useState('');
+  const [voiceCallOpen, setVoiceCallOpen] = useState(false);
+  const [orgPlan, setOrgPlan] = useState(null);
+  const [orgBusy, setOrgBusy] = useState(false);
 
   const endRef = useRef(null);
   const recognitionRef = useRef(null);
@@ -197,12 +228,21 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
   useEffect(() => {
     if (open) {
       setConfig(loadAiConfig());
+      setMemoryItems(getKiraMemory());
     } else {
       stopSpeaking();
       recognitionRef.current?.stop?.();
       setListening(false);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (open && initialPrompt) {
+      const p = initialPrompt;
+      onClearInitialPrompt?.();
+      setTimeout(() => sendMessage(p), 120);
+    }
+  }, [open, initialPrompt]);
 
   useEffect(() => {
     if (open && configOpen && config.provider === 'groq' && (config.apiKey || '').trim().length > 20) {
@@ -280,7 +320,13 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
       try {
         const res = await api.listFiles({ view: 'recent' });
         const eligible = (res.items || []).filter(
-          (f) => f.type === 'file' && (f.editable || f.category === 'image')
+          (f) =>
+            f.type === 'file' &&
+            (f.editable ||
+              f.category === 'image' ||
+              f.mimeType === 'application/pdf' ||
+              /\.pdf$/i.test(f.name) ||
+              /\.(csv|json|xml|tsv|log|md|txt)$/i.test(f.name))
         );
         setPickerFiles(eligible);
       } catch {}
@@ -290,13 +336,17 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
   const handleAttachFile = async (fileItem) => {
     setPickerOpen(false);
     try {
-      if (fileItem.editable && fileItem.category !== 'image') {
-        const res = await api.getTextContent(fileItem.id);
+      const isPdf = fileItem.mimeType === 'application/pdf' || /\.pdf$/i.test(fileItem.name);
+      if (isPdf) {
+        const url = await api.resolveFileUrl(fileItem);
+        const resp = await fetch(url);
+        const blob = await resp.blob();
+        const extracted = await extractTextFromPdfBlob(blob);
         setAttachment({
           id: fileItem.id,
           name: fileItem.name,
           kind: 'text',
-          textContent: res.content || ''
+          textContent: extracted
         });
       } else if (fileItem.category === 'image') {
         const url = await api.resolveFileUrl(fileItem);
@@ -315,8 +365,21 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
           });
         };
         reader.readAsDataURL(blob);
+      } else {
+        const res = await api.getTextContent(fileItem.id);
+        setAttachment({
+          id: fileItem.id,
+          name: fileItem.name,
+          kind: 'text',
+          textContent: res.content || ''
+        });
       }
-    } catch {}
+    } catch (err) {
+      updateActiveMessages((prev) => [
+        ...prev,
+        { role: 'assistant', text: `Не удалось прочитать файл «${fileItem.name}»: ${err.message}` }
+      ]);
+    }
   };
 
   const toggleVoiceInput = () => {
@@ -466,8 +529,32 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
     setThinking(true);
 
     try {
-      // Quick local disk commands when user asks specifically about disk stats/duplicates and didn't attach a file
-      if (!currentAttach && (q.toLowerCase().includes('дублик') || q.toLowerCase().includes('статус диска'))) {
+      // Quick local disk commands when user asks specifically about disk stats/duplicates/cleanup
+      const lowerQ = q.toLowerCase();
+      if (!currentAttach && (lowerQ.includes('наведи порядок') || lowerQ.includes('навести порядок') || lowerQ.includes('разложи файл'))) {
+        const plan = buildLocalOrganizationPlan(items);
+        if (!plan.length) {
+          updateActiveMessages((prev) => [
+            ...prev,
+            { role: 'assistant', text: 'В текущей папке нет разбросанных файлов — тут уже идеальный порядок! ✓' }
+          ]);
+        } else {
+          setOrgPlan(plan);
+          const summary = plan
+            .map((g) => `• **${g.folderName}** (#${g.tag}) — ${g.fileIds.length} ф.: ${g.fileNames.slice(0, 4).join(', ')}${g.fileNames.length > 4 ? '…' : ''}`)
+            .join('\n');
+          updateActiveMessages((prev) => [
+            ...prev,
+            {
+              role: 'assistant',
+              text: `⬡ Я подготовила план уборки для текущей папки:\n\n${summary}\n\nНажми кнопку **«Применить уборку»** ниже — я создам цветные папки, проставлю теги и разложу файлы.`
+            }
+          ]);
+        }
+        return;
+      }
+
+      if (!currentAttach && (lowerQ.includes('дублик') || lowerQ.includes('статус диска'))) {
         const localRes = await handleLocalOfflineCommand(q);
         if (localRes) {
           const msgObj = typeof localRes === 'string' ? { role: 'assistant', text: localRes } : { role: 'assistant', ...localRes };
@@ -476,6 +563,45 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
           return;
         }
       }
+
+      const executeActions = async (actionsList) => {
+        let createdItem = null;
+        const notes = [];
+        for (const action of actionsList || []) {
+          if (action?.type === 'create_file' && action.name) {
+            try {
+              createdItem = await onCreateNote(action.name, action.content || '');
+              onRefresh?.();
+              notes.push(`📄 Создан файл «${createdItem.name}»`);
+            } catch {}
+          } else if (action?.type === 'create_folder' && action.name && onCreateFolder) {
+            try {
+              createdItem = await onCreateFolder(action.name);
+              onRefresh?.();
+              notes.push(`📁 Создана папка «${createdItem.name}»`);
+            } catch {}
+          } else if (action?.type === 'add_task' && action.title) {
+            addTask({
+              title: action.title,
+              dueDate: action.dueDate || '',
+              priority: action.priority || 'normal'
+            });
+            notes.push(`✅ Задача добавлена: «${action.title}»`);
+          } else if (action?.type === 'add_expense' && action.amount) {
+            const added = addExpense({
+              amount: action.amount,
+              category: action.category || 'other',
+              title: action.title || 'Трата',
+              type: action.expenseType || (action.category === 'income' ? 'income' : 'expense')
+            });
+            if (added) notes.push(`💰 Записано в финансы: ${added.amount} ₽ (${added.title})`);
+          } else if (action?.type === 'remember' && action.fact) {
+            setMemoryItems(addKiraMemory(action.fact));
+            notes.push(`🧠 Запомнила: «${action.fact}»`);
+          }
+        }
+        return { createdItem, notes };
+      };
 
       if (hasRealAi) {
         const rawReply = await callAiProvider({
@@ -490,22 +616,11 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
           }
         });
 
-        const { cleanText, action } = extractActionFromReply(rawReply);
-        let actionItem = null;
+        const { cleanText, actions } = extractActionFromReply(rawReply);
+        const { createdItem, notes } = await executeActions(actions);
+        const finalText = notes.length ? `${cleanText}\n\n${notes.join('\n')}` : cleanText;
 
-        if (action?.type === 'create_file' && action.name) {
-          try {
-            actionItem = await onCreateNote(action.name, action.content || '');
-            onRefresh?.();
-          } catch {}
-        } else if (action?.type === 'create_folder' && action.name && onCreateFolder) {
-          try {
-            actionItem = await onCreateFolder(action.name);
-            onRefresh?.();
-          } catch {}
-        }
-
-        updateActiveMessages((prev) => [...prev, { role: 'assistant', text: cleanText, actionItem }]);
+        updateActiveMessages((prev) => [...prev, { role: 'assistant', text: finalText, actionItem: createdItem }]);
         if (config.autoSpeak) speakText(cleanText);
       } else {
         const localRes = await handleLocalOfflineCommand(q);
@@ -556,6 +671,41 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
     setChatsMenuOpen(false);
   };
 
+  const applyOrganizationPlan = async () => {
+    if (!orgPlan?.length || orgBusy) return;
+    setOrgBusy(true);
+    try {
+      let movedCount = 0;
+      const existingFolders = (items || []).filter((i) => i.type === 'folder');
+      for (const grp of orgPlan) {
+        let folder = existingFolders.find((f) => f.name.toLowerCase() === grp.folderName.toLowerCase());
+        if (!folder) {
+          const created = await api.createFolder(grp.folderName, currentFolderId || null);
+          folder = created.item;
+        }
+        await api.updateItemMeta(folder.id, { color: grp.color, tags: [grp.tag] }).catch(() => {});
+        await api.moveItems(grp.fileIds, folder.id);
+        for (const fid of grp.fileIds) {
+          await api.updateItemMeta(fid, { tags: [grp.tag] }).catch(() => {});
+          movedCount += 1;
+        }
+      }
+      setOrgPlan(null);
+      onRefresh?.();
+      updateActiveMessages((prev) => [
+        ...prev,
+        { role: 'assistant', text: `✓ **Уборка завершена!** Разложила **${movedCount}** файлов по тематическим цветным папкам с тегами.` }
+      ]);
+    } catch (err) {
+      updateActiveMessages((prev) => [
+        ...prev,
+        { role: 'assistant', text: `⚠️ Не удалось завершить уборку: ${err.message}` }
+      ]);
+    } finally {
+      setOrgBusy(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[2px]" onClick={onClose}>
       <div
@@ -590,6 +740,20 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={() => {
+                if (!hasRealAi) {
+                  setConfigOpen(true);
+                  return;
+                }
+                stopSpeaking();
+                setVoiceCallOpen(true);
+              }}
+              title="Голосовой диалог (Hands-Free)"
+              className="p-2 rounded-xl text-emerald-400 hover:bg-emerald-500/20 transition"
+            >
+              <PhoneCall className="w-4 h-4" />
+            </button>
             <button
               onClick={() => {
                 const next = { ...config, autoSpeak: !config.autoSpeak };
@@ -817,6 +981,74 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
               </div>
             </div>
 
+            {/* 4. Long-Term Memory */}
+            <div className="p-3 rounded-xl bg-white dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-zinc-700 dark:text-zinc-200 flex items-center gap-1.5">
+                  <Brain className="w-3.5 h-3.5 text-amber-500" />
+                  4. Память Киры о тебе ({memoryItems.length})
+                </span>
+                {memoryItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setMemoryItems(clearKiraMemory())}
+                    className="text-[10px] text-red-500 hover:underline"
+                  >
+                    Очистить
+                  </button>
+                )}
+              </div>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={newMemoryText}
+                  onChange={(e) => setNewMemoryText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (newMemoryText.trim()) {
+                        setMemoryItems(addKiraMemory(newMemoryText));
+                        setNewMemoryText('');
+                      }
+                    }
+                  }}
+                  placeholder="Напр.: Меня зовут Михаил, люблю краткие ответы"
+                  className="flex-1 px-2.5 py-1.5 text-xs rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (newMemoryText.trim()) {
+                      setMemoryItems(addKiraMemory(newMemoryText));
+                      setNewMemoryText('');
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg bg-yd-yellow text-zinc-900 text-xs font-bold"
+                >
+                  +
+                </button>
+              </div>
+              {memoryItems.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto pt-1">
+                  {memoryItems.map((m) => (
+                    <span
+                      key={m.id}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-900 text-[11px]"
+                    >
+                      <span className="max-w-[200px] truncate">{m.text}</span>
+                      <button
+                        type="button"
+                        onClick={() => setMemoryItems(removeKiraMemory(m.id))}
+                        className="text-zinc-400 hover:text-red-500"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {testStatus && (
               <div
                 className={`text-xs px-3 py-2 rounded-xl ${
@@ -920,11 +1152,37 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
           <div ref={endRef} />
         </div>
 
+        {/* Smart Disk Auto-Organizer confirmation banner */}
+        {orgPlan && (
+          <div className="mx-3 mb-2 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-200">
+              <FolderKanban className="w-4 h-4 shrink-0" />
+              <span>Папок к созданию: {orgPlan.length}</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => setOrgPlan(null)}
+                className="px-2.5 py-1 rounded-lg text-xs bg-white dark:bg-zinc-800"
+              >
+                Отмена
+              </button>
+              <button
+                onClick={applyOrganizationPlan}
+                disabled={orgBusy}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900 text-xs font-bold"
+              >
+                {orgBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                Применить уборку
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* File picker popup */}
         {pickerOpen && (
           <div className="mx-3 mb-2 p-2.5 rounded-2xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 max-h-44 overflow-y-auto space-y-1">
             <div className="flex items-center justify-between px-1.5 pb-1">
-              <span className="text-[11px] font-bold text-zinc-500">Прикрепить файл с Диска (текст, код, фото):</span>
+              <span className="text-[11px] font-bold text-zinc-500">Прикрепить файл с Диска (PDF, CSV, текст, код, фото):</span>
               <button onClick={() => setPickerOpen(false)} className="text-zinc-400 hover:text-zinc-700">
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -1030,6 +1288,42 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
           </button>
         </form>
       </div>
+
+      <VoiceCallModal
+        open={voiceCallOpen}
+        config={config}
+        diskContext={buildDiskContextString()}
+        onExecuteActions={async (actions) => {
+          for (const action of actions || []) {
+            if (action?.type === 'add_task' && action.title) {
+              addTask({ title: action.title, dueDate: action.dueDate || '', priority: action.priority || 'normal' });
+            } else if (action?.type === 'add_expense' && action.amount) {
+              addExpense({
+                amount: action.amount,
+                category: action.category || 'other',
+                title: action.title || 'Трата',
+                type: action.expenseType || (action.category === 'income' ? 'income' : 'expense')
+              });
+            } else if (action?.type === 'remember' && action.fact) {
+              setMemoryItems(addKiraMemory(action.fact));
+            } else if (action?.type === 'create_file' && action.name) {
+              await onCreateNote(action.name, action.content || '').catch(() => {});
+              onRefresh?.();
+            } else if (action?.type === 'create_folder' && action.name && onCreateFolder) {
+              await onCreateFolder(action.name).catch(() => {});
+              onRefresh?.();
+            }
+          }
+        }}
+        onLogExchange={(q, reply) => {
+          updateActiveMessages((prev) => [
+            ...prev,
+            { role: 'user', text: `🎤 ${q}` },
+            { role: 'assistant', text: reply }
+          ], q);
+        }}
+        onClose={() => setVoiceCallOpen(false)}
+      />
     </div>
   );
 }

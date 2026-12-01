@@ -26,6 +26,8 @@ import {
   registerBiometrics,
   removeBiometrics
 } from '../utils/biometrics';
+import { ACCENT_THEMES, loadAccentTheme, applyAccentTheme } from '../utils/themes';
+import { hasDecoyPin, setDecoyPin } from '../utils/organizerStore';
 
 const QUOTA_PRESETS = [
   { gb: 512, label: '512 ГБ' },
@@ -61,6 +63,9 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
   const [dupGroups, setDupGroups] = useState(null);
   const [bioSupported, setBioSupported] = useState(false);
   const [bioEnabled, setBioEnabled] = useState(() => isBiometricsRegistered());
+  const [accentTheme, setAccentTheme] = useState(() => loadAccentTheme());
+  const [decoyEnabled, setDecoyEnabled] = useState(() => hasDecoyPin());
+  const [decoyPinInput, setDecoyPinInput] = useState('');
   const restoreInputRef = useRef(null);
 
   const isLocalMode = api.getMode() === 'local';
@@ -499,6 +504,34 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
                 </div>
               </div>
 
+              {/* Accent Themes */}
+              <div className="pt-2">
+                <label className="block text-xs font-medium text-zinc-500 mb-2">Цветовая тема оформления</label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {ACCENT_THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setAccentTheme(applyAccentTheme(t.id));
+                        setMessage(`Тема «${t.name}» применена!`);
+                      }}
+                      className={`p-2.5 rounded-2xl border text-left transition ${
+                        accentTheme === t.id
+                          ? 'border-yd-yellow bg-amber-50/70 dark:bg-white/10 ring-2 ring-yd-yellow/40'
+                          : 'border-zinc-200 dark:border-zinc-700 hover:border-zinc-300'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 mb-1">
+                        <span className="w-4 h-4 rounded-full shrink-0 shadow-sm" style={{ backgroundColor: t.swatch }} />
+                        <span className="text-xs font-bold truncate">{t.name}</span>
+                      </div>
+                      <div className="text-[10px] text-zinc-500 leading-tight">{t.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="pt-2">
                 <label className="block text-xs font-medium text-zinc-500 mb-2">Лимит объёма хранилища</label>
                 <div className="grid grid-cols-2 gap-2.5 mb-3">
@@ -840,14 +873,71 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
                 </div>
               )}
 
+              {/* Decoy PIN for Vault */}
+              <div className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-bold text-zinc-900 dark:text-white">Ложный PIN для Скрытого Сейфа</div>
+                    <div className="text-[11px] text-zinc-500">
+                      При вводе этого PIN откроется пустой безобидный сейф — настоящие файлы и пароли останутся скрыты.
+                    </div>
+                  </div>
+                  <span
+                    className={`text-[11px] font-semibold px-2.5 py-1 rounded-full shrink-0 ${
+                      decoyEnabled
+                        ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-500'
+                    }`}
+                  >
+                    {decoyEnabled ? 'Активен' : 'Выключен'}
+                  </span>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    value={decoyPinInput}
+                    onChange={(e) => setDecoyPinInput(e.target.value)}
+                    placeholder="Ложный PIN (от 4 цифр, отличен от основного)..."
+                    className="flex-1 px-3.5 py-2 text-xs rounded-xl bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none focus:border-amber-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={decoyPinInput.trim().length < 4}
+                    onClick={async () => {
+                      await setDecoyPin(decoyPinInput);
+                      setDecoyEnabled(true);
+                      setDecoyPinInput('');
+                      setMessage('Ложный PIN для Сейфа установлен!');
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900 text-xs font-bold disabled:opacity-40 shrink-0"
+                  >
+                    Сохранить PIN
+                  </button>
+                  {decoyEnabled && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await setDecoyPin('');
+                        setDecoyEnabled(false);
+                        setMessage('Ложный PIN отключён');
+                      }}
+                      className="px-3 py-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 text-xs font-medium text-red-500 shrink-0"
+                    >
+                      Убрать
+                    </button>
+                  )}
+                </div>
+              </div>
+
               {/* Encrypted Vault Backup & Restore (.kiravault) */}
               {isLocalMode && (
                 <div className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 space-y-3">
                   <div className="text-sm font-bold text-zinc-900 dark:text-white">
-                    Зашифрованная резервная копия (.kiravault)
+                    Зашифрованная резервная копия v2 (.kiravault)
                   </div>
                   <p className="text-xs text-zinc-500 leading-relaxed">
-                    Сохраните все файлы в один зашифрованный файл AES-256-GCM, чтобы не потерять данные при очистке браузера или легко перенести их с телефона на компьютер.
+                    Сохраняет всё в один зашифрованный файл AES-256-GCM: файлы, Сейф, хранилище паролей, задачи, финансы, привычки, закладки, память и чаты Киры. Перенос на новый телефон за 5 секунд!
                   </p>
 
                   <form onSubmit={handleExportBackup} className="flex flex-col sm:flex-row gap-2">
