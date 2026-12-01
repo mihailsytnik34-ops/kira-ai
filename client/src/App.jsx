@@ -40,9 +40,18 @@ import { DocScannerModal } from './components/DocScannerModal';
 import { SketchModal } from './components/SketchModal';
 import { VoiceRecorderModal } from './components/VoiceRecorderModal';
 import { QrModal } from './components/QrModal';
+import { HomeDashboard } from './components/HomeDashboard';
+import { CommandPalette } from './components/CommandPalette';
+import { TotpVault } from './components/TotpVault';
+import { VoiceTranslatorModal } from './components/VoiceTranslatorModal';
+import { ConverterPdfModal } from './components/ConverterPdfModal';
+import { VideoRecorderModal } from './components/VideoRecorderModal';
+import { KnowledgeGraphModal } from './components/KnowledgeGraphModal';
 import { consumeKeyFromUrlHash } from './utils/aiProviders';
+import { getExpiredFileIds, clearExpiredIds } from './utils/organizerStore';
 
 const VIEW_TITLES = {
+  home: 'Главная',
   files: 'Файлы',
   recent: 'Последние',
   photos: 'Фото и видео',
@@ -120,11 +129,11 @@ export default function App() {
 }
 
 function DiskWorkspace() {
-  // Theme
+  // Theme (Obsidian Black & Molten Orange dark mode by default!)
   const [darkMode, setDarkMode] = useState(() => {
     const saved = localStorage.getItem('kira_disk_theme');
     if (saved) return saved === 'dark';
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches || false;
+    return true;
   });
 
   useEffect(() => {
@@ -138,10 +147,11 @@ function DiskWorkspace() {
   const [settings, setSettings] = useState(null);
 
   // Navigation & listing state
-  const [activeView, setActiveView] = useState('files');
+  const [activeView, setActiveView] = useState('home');
   const [currentFolderId, setCurrentFolderId] = useState(null);
   const [breadcrumbs, setBreadcrumbs] = useState([]);
   const [items, setItems] = useState([]);
+  const [recentFilesCache, setRecentFilesCache] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
@@ -164,12 +174,18 @@ function DiskWorkspace() {
   const [kiraInitialPrompt, setKiraInitialPrompt] = useState('');
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
   const [vaultDecoyMode, setVaultDecoyMode] = useState(false);
-  const [vaultSubTab, setVaultSubTab] = useState('files'); // files | passwords
+  const [vaultSubTab, setVaultSubTab] = useState('files'); // files | passwords | totp
   const [photoEditTarget, setPhotoEditTarget] = useState(null); // { item, url }
   const [scannerOpen, setScannerOpen] = useState(false);
   const [sketchOpen, setSketchOpen] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false);
+  const [translatorOpen, setTranslatorOpen] = useState(false);
+  const [converterOpen, setConverterOpen] = useState(false);
+  const [videoRecOpen, setVideoRecOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [qrData, setQrData] = useState(null); // { text, title }
+  const lastEscTimeRef = useRef(0);
   const [tagsItem, setTagsItem] = useState(null);
   const [activeAudioTrack, setActiveAudioTrack] = useState(null);
   const [audioPlaylist, setAudioPlaylist] = useState([]);
@@ -231,16 +247,35 @@ function DiskWorkspace() {
     }
     setLoading(true);
     try {
+      if (activeView === 'home' && !search) {
+        const rec = await api.listFiles({ view: 'recent' });
+        setRecentFilesCache(rec.items || []);
+        setItems(rec.items || []);
+        setBreadcrumbs([]);
+        setLoading(false);
+        return;
+      }
+
+      const apiCategory = category.startsWith('smart_') ? 'all' : category;
       const res = await api.listFiles({
-        parentId: activeView === 'files' && !search && category === 'all' ? currentFolderId : '',
-        view: activeView,
+        parentId: activeView === 'files' && !search && apiCategory === 'all' ? currentFolderId : '',
+        view: activeView === 'home' ? 'files' : activeView,
         search,
-        category,
+        category: apiCategory,
         sortBy,
         sortDir
       });
-      setItems(res.items || []);
+      let fetched = res.items || [];
+      if (category === 'smart_notes') {
+        fetched = fetched.filter((f) => f.type === 'file' && (f.editable || /\.(md|txt|csv)$/i.test(f.name)));
+      } else if (category === 'smart_large') {
+        fetched = fetched.filter((f) => f.type === 'file' && (f.size || 0) >= 10 * 1024 * 1024);
+      }
+      setItems(fetched);
       setBreadcrumbs(res.breadcrumbs || []);
+      if (activeView === 'files' && !search && category === 'all') {
+        api.listFiles({ view: 'recent' }).then((r) => setRecentFilesCache(r.items || [])).catch(() => {});
+      }
     } catch (err) {
       if (err.status === 401) {
         setAuthenticated(false);
@@ -262,6 +297,12 @@ function DiskWorkspace() {
 
   useEffect(() => {
     if (authChecked && authenticated) {
+      // Auto-expire temporary TTL files on boot
+      const expired = getExpiredFileIds();
+      if (expired.length) {
+        api.trashItems(expired).catch(() => {});
+        clearExpiredIds(expired);
+      }
       fetchFiles();
       fetchStorage();
     }
@@ -547,6 +588,28 @@ function DiskWorkspace() {
     showToast('Перемещено');
   };
 
+  // Global shortcuts: Ctrl+K Command Palette & Double-Esc Panic Lock
+  useEffect(() => {
+    const onGlobalKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (e.key === 'Escape' && settings?.hasPassword) {
+        const now = Date.now();
+        if (now - lastEscTimeRef.current < 420) {
+          lastEscTimeRef.current = 0;
+          handleLogout();
+        } else {
+          lastEscTimeRef.current = now;
+        }
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [settings?.hasPassword]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -726,6 +789,7 @@ function DiskWorkspace() {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenKiraAI={() => setKiraOpen(true)}
+          onOpenCommandPalette={() => setPaletteOpen(true)}
           hasPassword={settings?.hasPassword}
           onLogout={handleLogout}
           activeView={activeView}
@@ -827,10 +891,18 @@ function DiskWorkspace() {
                   <button
                     onClick={() => setVaultSubTab('passwords')}
                     className={`px-3 py-1.5 rounded-lg font-semibold transition ${
-                      vaultSubTab === 'passwords' ? 'bg-yd-yellow text-zinc-900' : 'text-zinc-500'
+                      vaultSubTab === 'passwords' ? 'bg-yd-yellow text-zinc-950' : 'text-zinc-500'
                     }`}
                   >
-                    Пароли и карты
+                    Пароли
+                  </button>
+                  <button
+                    onClick={() => setVaultSubTab('totp')}
+                    className={`px-3 py-1.5 rounded-lg font-semibold transition ${
+                      vaultSubTab === 'totp' ? 'bg-yd-yellow text-zinc-950' : 'text-zinc-500'
+                    }`}
+                  >
+                    2FA-коды
                   </button>
                 </div>
                 <button
@@ -858,7 +930,7 @@ function DiskWorkspace() {
           </div>
 
           {/* Floating multi-select action bar */}
-          {activeView !== 'organizer' && (!isVaultView || (vaultUnlocked && vaultSubTab === 'files' && !vaultDecoyMode)) && (
+          {activeView !== 'home' && activeView !== 'organizer' && (!isVaultView || (vaultUnlocked && vaultSubTab === 'files' && !vaultDecoyMode)) && (
             <SelectionBar
               selectedItems={selectedItems}
               totalCount={items.length}
@@ -881,14 +953,39 @@ function DiskWorkspace() {
             />
           )}
 
-          {/* Main content: Organizer / Vault Gate / Password Vault / Files / Photos */}
-          {activeView === 'organizer' ? (
+          {/* Main content: Home / Organizer / Vault Gate / Password & 2FA Vault / Files / Photos */}
+          {activeView === 'home' && !search ? (
+            <div className="p-4 lg:px-6">
+              <HomeDashboard
+                storage={storage}
+                recentFiles={recentFilesCache}
+                onOpenItem={handleOpenItem}
+                onSelectView={handleSelectView}
+                onOpenKira={(prompt) => {
+                  if (prompt) setKiraInitialPrompt(prompt);
+                  setKiraOpen(true);
+                }}
+                onOpenCommandPalette={() => setPaletteOpen(true)}
+                onOpenRecorder={() => setRecorderOpen(true)}
+                onOpenScanner={() => setScannerOpen(true)}
+                onOpenTranslator={() => setTranslatorOpen(true)}
+                onOpenConverter={() => setConverterOpen(true)}
+                onOpenVideoRecorder={() => setVideoRecOpen(true)}
+                onOpenGraph={() => setGraphOpen(true)}
+                onCreateNote={() => setCreateModal({ mode: 'doc' })}
+              />
+            </div>
+          ) : activeView === 'organizer' ? (
             <div className="p-4 lg:px-6">
               <OrganizerView
                 onOpenRecorder={() => setRecorderOpen(true)}
                 onOpenScanner={() => setScannerOpen(true)}
                 onOpenSketch={() => setSketchOpen(true)}
                 onOpenQr={(text, title) => setQrData({ text, title })}
+                onOpenTranslator={() => setTranslatorOpen(true)}
+                onOpenConverter={() => setConverterOpen(true)}
+                onOpenVideoRecorder={() => setVideoRecOpen(true)}
+                onOpenGraph={() => setGraphOpen(true)}
               />
             </div>
           ) : isVaultView && !vaultUnlocked ? (
@@ -907,6 +1004,10 @@ function DiskWorkspace() {
           ) : isVaultView && vaultSubTab === 'passwords' ? (
             <div className="p-4 lg:px-6 max-w-4xl">
               <PasswordVault decoyMode={vaultDecoyMode} />
+            </div>
+          ) : isVaultView && vaultSubTab === 'totp' ? (
+            <div className="p-4 lg:px-6 max-w-4xl">
+              <TotpVault decoyMode={vaultDecoyMode} />
             </div>
           ) : loading ? (
             <div className="flex flex-col items-center justify-center py-24 text-zinc-400 gap-3">
@@ -1064,6 +1165,37 @@ function DiskWorkspace() {
             showToast(`Архив распакован в папку «${folderName}»`);
           }}
           onOpenQr={(text, title) => setQrData({ text, title })}
+          onSaveCleanCopy={async (cleanFile) => {
+            const parent = activeView === 'files' ? currentFolderId : null;
+            await api.uploadFileChunked(cleanFile, { parentId: parent });
+            refreshAll();
+            showToast(`Сохранено без EXIF/GPS: ${cleanFile.name}`);
+          }}
+          onOpenWikiLink={async (targetName) => {
+            try {
+              const rec = await api.listFiles({ view: 'recent' });
+              const found = (rec.items || []).find(
+                (f) =>
+                  f.type === 'file' &&
+                  (f.name.toLowerCase() === targetName.toLowerCase() ||
+                    f.name.replace(/\.(md|txt)$/i, '').toLowerCase() === targetName.toLowerCase())
+              );
+              if (found) {
+                setPreviewItem(found);
+              } else {
+                const parent = activeView === 'files' ? currentFolderId : null;
+                const fileName = targetName.endsWith('.md') ? targetName : `${targetName}.md`;
+                const created = await api.createTextFile(fileName, parent, `# ${targetName}\n\n`);
+                refreshAll();
+                setPreviewItem(created.item);
+                showToast(`Создана связанная заметка «${created.item.name}»`);
+              }
+            } catch {}
+          }}
+          onAskKiraPrompt={(prompt) => {
+            setKiraInitialPrompt(prompt);
+            setKiraOpen(true);
+          }}
         />
       )}
 
@@ -1251,6 +1383,66 @@ function DiskWorkspace() {
         initialText={qrData?.text || ''}
         title={qrData?.title || 'Быстрый QR-перенос'}
         onClose={() => setQrData(null)}
+      />
+
+      {/* Ctrl+K Command Palette */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        files={recentFilesCache.length ? recentFilesCache : items}
+        onOpenItem={(item) => handleOpenItem(item)}
+        onSelectView={handleSelectView}
+        onOpenKira={(prompt) => {
+          if (prompt) setKiraInitialPrompt(prompt);
+          setKiraOpen(true);
+        }}
+        onCreateNote={() => setCreateModal({ mode: 'doc' })}
+        onOpenRecorder={() => setRecorderOpen(true)}
+        onOpenScanner={() => setScannerOpen(true)}
+        onOpenTranslator={() => setTranslatorOpen(true)}
+        onOpenConverter={() => setConverterOpen(true)}
+        onOpenVideoRecorder={() => setVideoRecOpen(true)}
+        onOpenGraph={() => setGraphOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onPanicLock={() => {
+          if (settings?.hasPassword) handleLogout();
+          else setVaultUnlocked(false);
+        }}
+      />
+
+      {/* Live Voice Translator Modal */}
+      <VoiceTranslatorModal open={translatorOpen} onClose={() => setTranslatorOpen(false)} />
+
+      {/* Local Image Converter + EXIF Strip + Multi-Photo PDF Builder */}
+      <ConverterPdfModal
+        open={converterOpen}
+        onClose={() => setConverterOpen(false)}
+        diskImages={(recentFilesCache.length ? recentFilesCache : items).filter((f) => f.category === 'image')}
+        onSaveFile={async (file) => {
+          const parent = activeView === 'files' ? currentFolderId : null;
+          await api.uploadFileChunked(file, { parentId: parent });
+          refreshAll();
+          showToast(`Сохранено: ${file.name}`);
+        }}
+      />
+
+      {/* Screen & Camera Video Note Recorder */}
+      <VideoRecorderModal
+        open={videoRecOpen}
+        onClose={() => setVideoRecOpen(false)}
+        onSaveFile={async (file) => {
+          const parent = activeView === 'files' ? currentFolderId : null;
+          await api.uploadFileChunked(file, { parentId: parent });
+          refreshAll();
+          showToast(`Видео сохранено: ${file.name}`);
+        }}
+      />
+
+      {/* Interactive [[Wiki Links]] Knowledge Graph */}
+      <KnowledgeGraphModal
+        open={graphOpen}
+        onClose={() => setGraphOpen(false)}
+        onOpenItem={(item) => setPreviewItem(item)}
       />
 
       {/* Persistent Background Audio Player */}

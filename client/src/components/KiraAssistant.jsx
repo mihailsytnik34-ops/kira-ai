@@ -38,7 +38,9 @@ import {
   extractActionFromReply,
   detectProviderFromKey,
   fetchLiveGroqModels,
-  buildLocalOrganizationPlan
+  fetchLiveCerebrasModels,
+  buildLocalOrganizationPlan,
+  searchDiskTextContent
 } from '../utils/aiProviders';
 import {
   getKiraMemory,
@@ -46,7 +48,10 @@ import {
   removeKiraMemory,
   clearKiraMemory,
   addTask,
-  addExpense
+  addExpense,
+  getCustomAgents,
+  addCustomAgent,
+  deleteCustomAgent
 } from '../utils/organizerStore';
 import { extractTextFromPdfBlob } from '../utils/pdfReader';
 import { VoiceCallModal } from './VoiceCallModal';
@@ -195,6 +200,11 @@ export function KiraAssistant({
   const [configOpen, setConfigOpen] = useState(false);
   const [showKey, setShowKey] = useState(false);
   const [liveGroqModels, setLiveGroqModels] = useState([]);
+  const [liveCerebrasModels, setLiveCerebrasModels] = useState([]);
+  const [searchAllDisk, setSearchAllDisk] = useState(false);
+  const [agents, setAgents] = useState(getCustomAgents);
+  const [newAgentName, setNewAgentName] = useState('');
+  const [newAgentPrompt, setNewAgentPrompt] = useState('');
   const [chatsMenuOpen, setChatsMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerFiles, setPickerFiles] = useState([]);
@@ -249,6 +259,13 @@ export function KiraAssistant({
       fetchLiveGroqModels(config.apiKey)
         .then((list) => {
           if (list.length) setLiveGroqModels(list);
+        })
+        .catch(() => {});
+    }
+    if (open && configOpen && config.provider === 'cerebras' && (config.apiKey || '').trim().length > 15) {
+      fetchLiveCerebrasModels(config.apiKey)
+        .then((list) => {
+          if (list.length) setLiveCerebrasModels(list);
         })
         .catch(() => {});
     }
@@ -604,15 +621,28 @@ export function KiraAssistant({
       };
 
       if (hasRealAi) {
+        let ragContext = '';
+        if (searchAllDisk) {
+          try {
+            const hits = await searchDiskTextContent(api, q);
+            if (hits.length) {
+              ragContext =
+                '\n\nНАЙДЕНО ПО ВСЕМ ЗАМЕТКАМ И ФАЙЛАМ НА ДИСКЕ (используй в ответе):\n' +
+                hits.map((h) => `• Файл «${h.item.name}»: ${h.snippet}`).join('\n');
+            }
+          } catch {}
+        }
+
         const rawReply = await callAiProvider({
           config,
           history: prevHistory,
           userMessage: q,
           attachment: currentAttach,
-          diskContext: buildDiskContextString(),
+          diskContext: buildDiskContextString() + ragContext,
           onModelAutoUpdated: (newModel, list) => {
             setConfig((prev) => ({ ...prev, model: newModel }));
-            if (list?.length) setLiveGroqModels(list);
+            if (config.provider === 'cerebras' && list?.length) setLiveCerebrasModels(list);
+            else if (list?.length) setLiveGroqModels(list);
           }
         });
 
@@ -797,6 +827,58 @@ export function KiraAssistant({
           </div>
         </div>
 
+        {/* Mode Bar: Fast / Deep Think / Web Search + Full-Disk RAG + Agent Selector */}
+        <div className="px-3 py-2 bg-zinc-950/90 border-b border-white/10 flex flex-wrap items-center gap-1.5 text-[11px]">
+          {[
+            { id: 'fast', label: '⚡ Быстро' },
+            { id: 'deep', label: '🧠 Глубоко' },
+            { id: 'web', label: '🌐 Веб-поиск' }
+          ].map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => {
+                const next = { ...config, thinkMode: m.id };
+                setConfig(next);
+                saveAiConfig(next);
+              }}
+              className={`px-2 py-1 rounded-lg font-bold transition ${
+                (config.thinkMode || 'fast') === m.id
+                  ? 'bg-yd-yellow text-zinc-950'
+                  : 'bg-white/10 text-zinc-300 hover:bg-white/15'
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setSearchAllDisk((v) => !v)}
+            title="Сканировать содержимое всех заметок на Диске при ответе (RAG)"
+            className={`px-2 py-1 rounded-lg font-semibold transition ${
+              searchAllDisk ? 'bg-orange-500/30 border border-yd-yellow text-yd-yellow' : 'bg-white/10 text-zinc-300'
+            }`}
+          >
+            🔍 По всему Диску
+          </button>
+          <select
+            value={config.activeAgentId || ''}
+            onChange={(e) => {
+              const next = { ...config, activeAgentId: e.target.value };
+              setConfig(next);
+              saveAiConfig(next);
+            }}
+            className="ml-auto px-2 py-1 rounded-lg bg-zinc-900 border border-white/15 text-zinc-200 outline-none text-[11px]"
+          >
+            <option value="">⬡ Стандартная Кира</option>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.emoji} {a.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
         {/* Chats Switcher Drawer */}
         {chatsMenuOpen && (
           <div className="p-3 bg-zinc-50 dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800 space-y-2 max-h-56 overflow-y-auto">
@@ -939,6 +1021,8 @@ export function KiraAssistant({
                 >
                   {(config.provider === 'groq' && liveGroqModels.length > 0
                     ? liveGroqModels
+                    : config.provider === 'cerebras' && liveCerebrasModels.length > 0
+                    ? liveCerebrasModels
                     : currentProvider.models
                   ).map((m) => (
                     <option key={m.id} value={m.id}>
@@ -1047,6 +1131,56 @@ export function KiraAssistant({
                   ))}
                 </div>
               )}
+            </div>
+
+            {/* 5. Custom AI Agents Builder */}
+            <div className="p-3 rounded-xl bg-white dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700 space-y-2">
+              <div className="text-xs font-bold text-zinc-700 dark:text-zinc-200">
+                5. Свои ИИ-агенты ({agents.length})
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {agents.map((a) => (
+                  <span key={a.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-900 text-[11px]">
+                    {a.emoji} {a.name}
+                    <button
+                      type="button"
+                      onClick={() => setAgents(deleteCustomAgent(a.id))}
+                      className="text-zinc-400 hover:text-red-500"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                <input
+                  type="text"
+                  value={newAgentName}
+                  onChange={(e) => setNewAgentName(e.target.value)}
+                  placeholder="Имя (напр. Маркетолог)"
+                  className="px-2.5 py-1.5 text-xs rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none"
+                />
+                <input
+                  type="text"
+                  value={newAgentPrompt}
+                  onChange={(e) => setNewAgentPrompt(e.target.value)}
+                  placeholder="Роль / инструкция..."
+                  className="px-2.5 py-1.5 text-xs rounded-lg bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newAgentName.trim() || !newAgentPrompt.trim()) return;
+                    addCustomAgent({ name: newAgentName, prompt: newAgentPrompt, emoji: '⚡' });
+                    setAgents(getCustomAgents());
+                    setNewAgentName('');
+                    setNewAgentPrompt('');
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-yd-yellow text-zinc-950 text-xs font-bold"
+                >
+                  + Создать агента
+                </button>
+              </div>
             </div>
 
             {testStatus && (
