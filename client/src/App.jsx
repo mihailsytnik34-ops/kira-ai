@@ -32,6 +32,7 @@ import { KiraAssistant } from './components/KiraAssistant';
 import { AudioPlayerBar } from './components/AudioPlayerBar';
 import { VaultGate } from './components/VaultGate';
 import { TagsColorModal } from './components/TagsColorModal';
+import { consumeKeyFromUrlHash } from './utils/aiProviders';
 
 const VIEW_TITLES = {
   files: 'Файлы',
@@ -229,6 +230,14 @@ function DiskWorkspace() {
       setLoading(false);
     }
   }, [authenticated, activeView, currentFolderId, search, category, sortBy, sortDir, showToast]);
+
+  useEffect(() => {
+    const saved = consumeKeyFromUrlHash();
+    if (saved) {
+      setKiraOpen(true);
+      showToast('API-ключ Kira AI сохранён локально на этом устройстве!');
+    }
+  }, [showToast]);
 
   useEffect(() => {
     if (authChecked && authenticated) {

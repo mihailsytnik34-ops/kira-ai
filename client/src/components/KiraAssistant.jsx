@@ -30,7 +30,8 @@ import {
   loadAiConfig,
   saveAiConfig,
   callAiProvider,
-  extractActionFromReply
+  extractActionFromReply,
+  detectProviderFromKey
 } from '../utils/aiProviders';
 
 const CHATS_STORAGE_KEY = 'kira_ai_chats_v1';
@@ -189,7 +190,9 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
   }, [messages.length, thinking, open]);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      setConfig(loadAiConfig());
+    } else {
       stopSpeaking();
       recognitionRef.current?.stop?.();
       setListening(false);
@@ -387,6 +390,47 @@ export function KiraAssistant({ open, onClose, storage, items, onOpenItem, onCre
   const sendMessage = async (textOverride) => {
     const q = (textOverride ?? input).trim();
     if (!q || thinking) return;
+
+    // Auto-detect API key pasted directly into chat (never echo secret into chat history)
+    const keyCandidate = q.split(/\s+/).find((tok) => detectProviderFromKey(tok));
+    const detectedKey = detectProviderFromKey(q) || (keyCandidate ? detectProviderFromKey(keyCandidate) : null);
+    if (detectedKey && q.length < 180) {
+      setInput('');
+      const nextCfg = {
+        ...config,
+        provider: detectedKey.provider,
+        model: detectedKey.model,
+        apiKey: detectedKey.apiKey
+      };
+      setConfig(nextCfg);
+      saveAiConfig(nextCfg);
+      const provName = AI_PROVIDERS.find((p) => p.id === detectedKey.provider)?.name || detectedKey.provider;
+      updateActiveMessages((prev) => [
+        ...prev,
+        { role: 'user', text: '🔑 [API-ключ скрыт в целях безопасности]' }
+      ]);
+      setThinking(true);
+      try {
+        const reply = await callAiProvider({
+          config: nextCfg,
+          history: [],
+          userMessage: 'Поздоровайся по-живому одним коротким предложением и скажи, что ты подключена и готова общаться на любые темы.',
+          diskContext: buildDiskContextString()
+        });
+        updateActiveMessages((prev) => [
+          ...prev,
+          { role: 'assistant', text: `✓ **Ключ ${provName} сохранён локально на этом устройстве и проверен!**\n\n${reply}` }
+        ]);
+      } catch (err) {
+        updateActiveMessages((prev) => [
+          ...prev,
+          { role: 'assistant', text: `Ключ **${provName}** сохранён, но проверка вернула ошибку: ${err.message}\nПроверьте ключ в настройках ⚙️ (возможно, он был отозван или содержит опечатку).` }
+        ]);
+      } finally {
+        setThinking(false);
+      }
+      return;
+    }
 
     const currentAttach = attachment;
     setInput('');

@@ -115,8 +115,56 @@ export function loadAiConfig() {
   };
 }
 
+export function sanitizeApiKey(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/\\_/g, '_')
+    .replace(/\s+/g, '');
+}
+
+export function detectProviderFromKey(raw) {
+  const key = sanitizeApiKey(raw);
+  if (/^gsk_[A-Za-z0-9_-]{20,}$/.test(key)) {
+    return { provider: 'groq', model: 'llama-3.3-70b-versatile', apiKey: key };
+  }
+  if (/^AIza[A-Za-z0-9_-]{25,}$/.test(key)) {
+    return { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: key };
+  }
+  if (/^sk-or-v1-[A-Za-z0-9_-]{20,}$/.test(key)) {
+    return { provider: 'openrouter', model: 'openrouter/free', apiKey: key };
+  }
+  return null;
+}
+
+export function consumeKeyFromUrlHash() {
+  try {
+    const hash = window.location.hash || '';
+    if (!hash || (!hash.includes('kira_key=') && !hash.includes('groq='))) return null;
+    const params = new URLSearchParams(hash.replace(/^#/, ''));
+    const rawKey = params.get('kira_key') || params.get('groq') || '';
+    const detected = detectProviderFromKey(rawKey);
+    // Always wipe the hash from the address bar immediately
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (!detected) return null;
+    const nextCfg = {
+      ...loadAiConfig(),
+      provider: detected.provider,
+      model: detected.model,
+      apiKey: detected.apiKey
+    };
+    saveAiConfig(nextCfg);
+    return nextCfg;
+  } catch {
+    return null;
+  }
+}
+
 export function saveAiConfig(cfg) {
-  localStorage.setItem(CONFIG_KEY, JSON.stringify(cfg));
+  const clean = {
+    ...cfg,
+    apiKey: cfg?.apiKey ? sanitizeApiKey(cfg.apiKey) : ''
+  };
+  localStorage.setItem(CONFIG_KEY, JSON.stringify(clean));
 }
 
 function buildSystemInstruction({ personaId, diskContext }) {
@@ -148,7 +196,7 @@ export function extractActionFromReply(text) {
 
 export async function callAiProvider({ config, history, userMessage, attachment, diskContext }) {
   const { provider, apiKey, model, customUrl, persona } = config;
-  const key = (apiKey || '').trim();
+  const key = sanitizeApiKey(apiKey);
   if (provider !== 'custom' && !key) {
     throw new Error('NO_KEY');
   }
