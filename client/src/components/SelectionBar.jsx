@@ -10,7 +10,9 @@ import {
   Trash2,
   RotateCcw,
   Info,
-  CheckSquare
+  CheckSquare,
+  Shield,
+  Tag
 } from 'lucide-react';
 import { pluralize } from '../utils/format';
 
@@ -18,6 +20,7 @@ export function SelectionBar({
   selectedItems,
   totalCount,
   isTrashView,
+  isVaultView,
   onClear,
   onSelectAll,
   onDownload,
@@ -26,6 +29,8 @@ export function SelectionBar({
   onMove,
   onCopy,
   onToggleStar,
+  onTagsColor,
+  onToggleVault,
   onInfo,
   onTrash,
   onRestore,
@@ -86,6 +91,12 @@ export function SelectionBar({
                   onClick={() => onToggleStar(single)}
                 />
               )}
+              {single && <ActionBtn icon={Tag} label="Теги" onClick={() => onTagsColor?.(single)} />}
+              <ActionBtn
+                icon={Shield}
+                label={isVaultView ? 'Из Сейфа' : 'В Сейф'}
+                onClick={() => onToggleVault?.(!isVaultView)}
+              />
               {single && <ActionBtn icon={Info} label="Свойства" onClick={() => onInfo(single)} />}
               <ActionBtn icon={Trash2} label="Удалить" onClick={onTrash} danger />
             </>

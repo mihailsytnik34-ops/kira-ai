@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   X,
   HardDrive,
@@ -13,10 +13,19 @@ import {
   KeyRound,
   Timer,
   Download,
-  Upload
+  Upload,
+  Fingerprint,
+  CopyCheck,
+  Cloud
 } from 'lucide-react';
 import { api } from '../api';
 import { formatBytes, CATEGORY_LABELS, CATEGORY_COLORS } from '../utils/format';
+import {
+  isBiometricsSupported,
+  isBiometricsRegistered,
+  registerBiometrics,
+  removeBiometrics
+} from '../utils/biometrics';
 
 const QUOTA_PRESETS = [
   { gb: 512, label: '512 ГБ' },
@@ -49,9 +58,67 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [dupGroups, setDupGroups] = useState(null);
+  const [bioSupported, setBioSupported] = useState(false);
+  const [bioEnabled, setBioEnabled] = useState(() => isBiometricsRegistered());
   const restoreInputRef = useRef(null);
 
   const isLocalMode = api.getMode() === 'local';
+
+  useEffect(() => {
+    isBiometricsSupported().then(setBioSupported);
+  }, []);
+
+  const handleScanDuplicates = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await api.findDuplicates();
+      setDupGroups(res.groups || []);
+      if (!(res.groups || []).length) setMessage('Дубликатов не найдено — диск чистый!');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCleanDuplicates = async (group) => {
+    const extraIds = group.items.slice(1).map((i) => i.id);
+    if (!extraIds.length) return;
+    setBusy(true);
+    try {
+      await api.trashItems(extraIds);
+      setMessage(`Удалено копий: ${extraIds.length} (перемещено в корзину)`);
+      onDataRestored?.();
+      await handleScanDuplicates();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleBio = async () => {
+    setError('');
+    setMessage('');
+    if (bioEnabled) {
+      removeBiometrics();
+      setBioEnabled(false);
+      setMessage('Вход по отпечатку / Face ID отключён');
+      return;
+    }
+    setBusy(true);
+    try {
+      await registerBiometrics(settings?.diskName || 'Kira Диск');
+      setBioEnabled(true);
+      setMessage('Отпечаток пальца / Face ID успешно подключён для Сейфа и быстрого входа!');
+    } catch (err) {
+      setError(err.message || 'Не удалось настроить биометрию');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleSaveGeneral = async (e) => {
     e.preventDefault();
@@ -367,6 +434,45 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
                   <div className="text-xs text-zinc-400 py-4 text-center">Файлов пока нет</div>
                 )}
               </div>
+
+              {/* Duplicate Finder */}
+              <div className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CopyCheck className="w-4 h-4 text-amber-500" />
+                    <span className="text-sm font-bold text-zinc-900 dark:text-white">Поиск дубликатов</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleScanDuplicates}
+                    className="px-3.5 py-1.5 rounded-xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900 text-xs font-semibold transition"
+                  >
+                    {busy ? 'Поиск...' : 'Проверить диск'}
+                  </button>
+                </div>
+                {dupGroups && dupGroups.length > 0 && (
+                  <div className="divide-y divide-zinc-100 dark:divide-zinc-800 rounded-xl border border-zinc-200/70 dark:border-zinc-800 overflow-hidden">
+                    {dupGroups.map((g, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs bg-white dark:bg-yd-darkCard">
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{g.name}</div>
+                          <div className="text-[11px] text-zinc-400">
+                            Копий: {g.items.length} · Можно освободить {formatBytes(g.wastedBytes)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCleanDuplicates(g)}
+                          className="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400 font-semibold shrink-0"
+                        >
+                          Удалить лишние
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -518,6 +624,24 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
                   )}
                 </div>
               </form>
+
+              <div className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 space-y-2.5 text-xs text-zinc-600 dark:text-zinc-300">
+                <div className="flex items-center gap-2 font-bold text-sm text-zinc-900 dark:text-white">
+                  <Cloud className="w-4 h-4 text-blue-500" />
+                  <span>Варианты постоянного облака для ПК и телефона</span>
+                </div>
+                <div className="space-y-1.5 leading-relaxed">
+                  <div>
+                    <strong>1. Свой ПК (Lenovo Legion, 1–10 ТБ бесплатно):</strong> запустите <code className="px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800">start.bat</code> + бесплатный <code className="px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800">cloudflared tunnel --url http://localhost:3000</code> и вставьте ссылку выше.
+                  </div>
+                  <div>
+                    <strong>2. Домашний сервер / VPS + Docker:</strong> <code className="px-1 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800">docker compose up -d</code> с примонтированным диском или облачным бакетом (Cloudflare R2 — 10 ГБ бесплатно / S3 через rclone mount).
+                  </div>
+                  <div>
+                    <strong>3. Без сервера (.kiravault):</strong> переходите во вкладку «Защита данных» → «Скачать копию» и перекидывайте зашифрованный файл между телефоном и ПК через Telegram «Избранное».
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 
@@ -662,6 +786,35 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
                   )}
                 </div>
               )}
+
+              {/* Biometrics (Fingerprint / Face ID via WebAuthn) */}
+              <div className="p-4 rounded-2xl border border-zinc-200/80 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Fingerprint className={`w-5 h-5 shrink-0 ${bioEnabled ? 'text-emerald-500' : 'text-amber-500'}`} />
+                  <div>
+                    <div className="text-sm font-bold text-zinc-900 dark:text-white">
+                      Отпечаток пальца / Face ID (WebAuthn)
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      {bioSupported
+                        ? 'Быстрое открытие Сейфа и входа на этом устройстве'
+                        : 'Доступно на смартфонах и ПК со сканером (по HTTPS)'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy || (!bioSupported && !bioEnabled)}
+                  onClick={handleToggleBio}
+                  className={`px-4 py-2 rounded-xl text-xs font-semibold transition disabled:opacity-40 ${
+                    bioEnabled
+                      ? 'bg-red-50 hover:bg-red-100 dark:bg-red-950/40 text-red-600 dark:text-red-400'
+                      : 'bg-yd-yellow hover:bg-yd-yellowHover text-zinc-900'
+                  }`}
+                >
+                  {bioEnabled ? 'Отключить' : 'Подключить'}
+                </button>
+              </div>
 
               {/* Auto-lock timer */}
               {settings?.hasPassword && (

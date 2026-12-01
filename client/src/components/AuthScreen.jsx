@@ -1,11 +1,21 @@
-import React, { useState } from 'react';
-import { Cloud, Lock, ArrowRight } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Cloud, Lock, ArrowRight, Fingerprint } from 'lucide-react';
 import { api } from '../api';
+import { isBiometricsSupported, isBiometricsRegistered, verifyBiometrics } from '../utils/biometrics';
 
-export function AuthScreen({ diskName, onSuccess }) {
+export function AuthScreen({ diskName, encryptionEnabled, onSuccess }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [canUseBio, setCanUseBio] = useState(false);
+
+  useEffect(() => {
+    // When local AES-256-GCM is active, password is required to derive the decryption key in memory.
+    // Otherwise (standard local password mode), biometric WebAuthn unlock works directly!
+    if (api.getMode() === 'local' && !encryptionEnabled) {
+      isBiometricsSupported().then((ok) => setCanUseBio(ok && isBiometricsRegistered()));
+    }
+  }, [encryptionEnabled]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -16,6 +26,20 @@ export function AuthScreen({ diskName, onSuccess }) {
       onSuccess();
     } catch (err) {
       setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleBioUnlock = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      await verifyBiometrics();
+      sessionStorage.setItem('kira_local_unlocked', '1');
+      onSuccess();
+    } catch (err) {
+      setError(err.message || 'Проверка биометрии отменена');
     } finally {
       setLoading(false);
     }
@@ -32,7 +56,11 @@ export function AuthScreen({ diskName, onSuccess }) {
             <Cloud className="w-8 h-8 text-zinc-900 fill-zinc-900" />
           </div>
           <h1 className="text-xl font-bold text-zinc-900 dark:text-white">{diskName || 'Kira Диск'}</h1>
-          <p className="text-xs text-zinc-500 mt-1">Введите пароль для входа в личное хранилище</p>
+          <p className="text-xs text-zinc-500 mt-1">
+            {encryptionEnabled
+              ? 'Введите пароль для расшифровки AES-256 хранилища'
+              : 'Введите пароль для входа в личное хранилище'}
+          </p>
         </div>
 
         {error && (
@@ -61,6 +89,18 @@ export function AuthScreen({ diskName, onSuccess }) {
           <span>{loading ? 'Вход...' : 'Войти в Диск'}</span>
           <ArrowRight className="w-4 h-4" />
         </button>
+
+        {canUseBio && (
+          <button
+            type="button"
+            disabled={loading}
+            onClick={handleBioUnlock}
+            className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-100 font-medium text-sm transition"
+          >
+            <Fingerprint className="w-4 h-4 text-amber-500" />
+            <span>Войти по отпечатку / Face ID</span>
+          </button>
+        )}
       </form>
     </div>
   );

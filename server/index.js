@@ -485,6 +485,45 @@ app.post('/api/trash/empty', (req, res) => {
   res.json({ ok: true });
 });
 
+app.patch('/api/files/:id/meta', (req, res) => {
+  try {
+    const item = store.updateItemMeta(req.params.id, req.body || {});
+    res.json({ item });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/files/vault', (req, res) => {
+  const { ids, inVault } = req.body || {};
+  if (!Array.isArray(ids)) return res.status(400).json({ error: 'Неверный запрос' });
+  store.setVaultStatus(ids, Boolean(inVault));
+  res.json({ ok: true });
+});
+
+app.get('/api/duplicates', (req, res) => {
+  res.json({ groups: store.findDuplicates() });
+});
+
+app.post('/api/vault/setup', (req, res) => {
+  const { pin } = req.body || {};
+  if (!pin || String(pin).trim().length < 4) {
+    return res.status(400).json({ error: 'PIN-код Сейфа должен содержать минимум 4 символа' });
+  }
+  const settings = store.updateSettings({ vaultPinHash: hashPassword(String(pin).trim()) });
+  res.json({ ok: true, settings });
+});
+
+app.post('/api/vault/verify', (req, res) => {
+  const { pin } = req.body || {};
+  const hash = store.getSettings().vaultPinHash;
+  if (!hash) return res.json({ ok: true });
+  if (!verifyPassword(String(pin || '').trim(), hash)) {
+    return res.status(401).json({ error: 'Неверный PIN-код Сейфа' });
+  }
+  res.json({ ok: true });
+});
+
 // ==================== Sharing ====================
 
 app.post('/api/files/:id/share', (req, res) => {

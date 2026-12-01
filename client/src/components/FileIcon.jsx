@@ -10,16 +10,18 @@ import {
   File
 } from 'lucide-react';
 import { getExtension } from '../utils/format';
+import { FOLDER_COLORS } from './TagsColorModal';
 
 export function FileIcon({ item, size = 'md' }) {
   const dim = size === 'lg' ? 'w-12 h-12' : size === 'sm' ? 'w-5 h-5' : 'w-8 h-8';
   const badgeText = size === 'lg' ? 'text-[10px]' : 'text-[8px]';
 
   if (item.type === 'folder') {
+    const colorCfg = FOLDER_COLORS.find((c) => c.id === item.color) || FOLDER_COLORS[0];
     return (
       <div className="relative inline-flex items-center justify-center">
         <Folder
-          className={`${dim} text-amber-400 fill-amber-400/90 dark:text-amber-400 dark:fill-amber-400/80 drop-shadow-sm`}
+          className={`${dim} ${colorCfg.iconClass} drop-shadow-sm`}
           strokeWidth={1.6}
         />
       </div>

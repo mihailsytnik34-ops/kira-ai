@@ -9,12 +9,15 @@ import {
   Star,
   Info,
   Trash2,
-  RotateCcw
+  RotateCcw,
+  Tag,
+  Shield
 } from 'lucide-react';
 
 export function ContextMenu({
   menu,
   isTrashView,
+  isVaultView,
   onClose,
   onOpen,
   onDownload,
@@ -23,6 +26,8 @@ export function ContextMenu({
   onMove,
   onCopy,
   onToggleStar,
+  onTagsColor,
+  onToggleVault,
   onInfo,
   onTrash,
   onRestore,
@@ -82,6 +87,16 @@ export function ContextMenu({
             icon={Star}
             label={item.starred ? 'Убрать из избранного' : 'В избранное'}
             onClick={() => { onToggleStar(item); onClose(); }}
+          />
+          <MenuItem
+            icon={Tag}
+            label={item.type === 'folder' ? 'Цвет и теги' : 'Теги'}
+            onClick={() => { onTagsColor?.(item); onClose(); }}
+          />
+          <MenuItem
+            icon={Shield}
+            label={isVaultView || item.vault ? 'Убрать из Сейфа' : 'Скрыть в Сейф'}
+            onClick={() => { onToggleVault?.(item, !(isVaultView || item.vault)); onClose(); }}
           />
           <MenuItem icon={Info} label="Свойства" onClick={() => { onInfo(item); onClose(); }} />
           <div className="my-1 border-t border-zinc-100 dark:border-zinc-800" />
