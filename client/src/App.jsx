@@ -8,7 +8,8 @@ import {
   Upload,
   Loader2,
   AlertCircle,
-  CheckCircle2
+  CheckCircle2,
+  Lock
 } from 'lucide-react';
 import { api } from './api';
 import { Sidebar } from './components/Sidebar';
@@ -27,12 +28,18 @@ import { UploadTray } from './components/UploadTray';
 import { SettingsModal } from './components/SettingsModal';
 import { InfoDrawer } from './components/InfoDrawer';
 import { AuthScreen } from './components/AuthScreen';
+import { KiraAssistant } from './components/KiraAssistant';
+import { AudioPlayerBar } from './components/AudioPlayerBar';
+import { VaultGate } from './components/VaultGate';
+import { TagsColorModal } from './components/TagsColorModal';
 
 const VIEW_TITLES = {
   files: 'Файлы',
   recent: 'Последние',
   photos: 'Фото и видео',
+  music: 'Музыка',
   starred: 'Избранное',
+  vault: 'Скрытый Сейф',
   shared: 'Общий доступ',
   trash: 'Корзина'
 };
@@ -143,6 +150,11 @@ function DiskWorkspace() {
   const [createModal, setCreateModal] = useState(null); // { mode: 'folder'|'doc'|'rename', item? }
   const [infoItem, setInfoItem] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [kiraOpen, setKiraOpen] = useState(false);
+  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [tagsItem, setTagsItem] = useState(null);
+  const [activeAudioTrack, setActiveAudioTrack] = useState(null);
+  const [audioPlaylist, setAudioPlaylist] = useState([]);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isDragOverlay, setIsDragOverlay] = useState(false);
   const [toast, setToast] = useState(null);
@@ -288,6 +300,10 @@ function DiskWorkspace() {
       setSearch('');
       setCategory('all');
       setSelectedIds(new Set());
+    } else if (item.category === 'audio') {
+      const tracks = items.filter((i) => i.type === 'file' && i.category === 'audio');
+      setAudioPlaylist(tracks.length ? tracks : [item]);
+      setActiveAudioTrack(item);
     } else {
       setPreviewItem(item);
     }
@@ -298,6 +314,7 @@ function DiskWorkspace() {
     async (fileEntries) => {
       if (!fileEntries.length) return;
       const targetFolder = activeView === 'files' ? currentFolderId : null;
+      const uploadingToVault = activeView === 'vault' && vaultUnlocked;
 
       const prepared = fileEntries.map(({ file, relativePath }) => ({
         id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -324,7 +341,7 @@ function DiskWorkspace() {
         );
 
         try {
-          await api.uploadFileChunked(task.file, {
+          const uploadedItem = await api.uploadFileChunked(task.file, {
             parentId: targetFolder,
             relativePath: task.relativePath,
             signal: ctrl.signal,
@@ -336,6 +353,9 @@ function DiskWorkspace() {
               );
             }
           });
+          if (uploadingToVault && uploadedItem?.id) {
+            await api.setVaultStatus([uploadedItem.id], true);
+          }
           uploadedOk += 1;
           setUploadTasks((prev) =>
             prev.map((t) =>
@@ -357,7 +377,7 @@ function DiskWorkspace() {
         showToast(uploadedOk === 1 ? 'Файл загружен на Диск' : `Загружено файлов: ${uploadedOk}`);
       }
     },
-    [activeView, currentFolderId, refreshAll, showToast]
+    [activeView, vaultUnlocked, currentFolderId, refreshAll, showToast]
   );
 
   const handleCancelUpload = (taskId) => {
@@ -532,10 +552,24 @@ function DiskWorkspace() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [items, selectedItems, activeView, previewItem, createModal, settingsOpen, shareItem, moveItemIds]);
 
+  const handleToggleVault = async (ids, inVault) => {
+    try {
+      await api.setVaultStatus(ids, inVault);
+      setSelectedIds(new Set());
+      refreshAll();
+      showToast(inVault ? 'Скрыто в Сейф' : 'Возвращено из Сейфа в Файлы');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
   const handleLogout = useCallback(async () => {
     await api.logout();
     setPreviewItem(null);
     setSettingsOpen(false);
+    setKiraOpen(false);
+    setVaultUnlocked(false);
+    setActiveAudioTrack(null);
     setAuthenticated(false);
   }, []);
 
@@ -574,6 +608,7 @@ function DiskWorkspace() {
     return (
       <AuthScreen
         diskName={settings?.diskName}
+        encryptionEnabled={settings?.encryptionEnabled}
         onSuccess={() => {
           setAuthenticated(true);
           checkAuth();
@@ -583,6 +618,7 @@ function DiskWorkspace() {
   }
 
   const isTrashView = activeView === 'trash';
+  const isVaultView = activeView === 'vault';
 
   return (
     <div
@@ -632,6 +668,7 @@ function DiskWorkspace() {
         onCreateFolderClick={() => setCreateModal({ mode: 'folder' })}
         onCreateDocClick={() => setCreateModal({ mode: 'doc' })}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenKiraAI={() => setKiraOpen(true)}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -742,6 +779,16 @@ function DiskWorkspace() {
               )}
             </div>
 
+            {isVaultView && vaultUnlocked && (
+              <button
+                onClick={() => setVaultUnlocked(false)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-white text-xs font-semibold transition"
+              >
+                <Lock className="w-3.5 h-3.5 text-yd-yellow" />
+                Закрыть Сейф
+              </button>
+            )}
+
             {isTrashView && items.length > 0 && (
               <button
                 onClick={handleEmptyTrash}
@@ -754,26 +801,40 @@ function DiskWorkspace() {
           </div>
 
           {/* Floating multi-select action bar */}
-          <SelectionBar
-            selectedItems={selectedItems}
-            totalCount={items.length}
-            isTrashView={isTrashView}
-            onClear={() => setSelectedIds(new Set())}
-            onSelectAll={() => setSelectedIds(new Set(items.map((i) => i.id)))}
-            onDownload={() => handleDownloadItems(selectedItems)}
-            onShare={(it) => setShareItem(it)}
-            onRename={(it) => setCreateModal({ mode: 'rename', item: it })}
-            onMove={() => setMoveItemIds(selectedItems.map((i) => i.id))}
-            onCopy={handleCopy}
-            onToggleStar={handleToggleStar}
-            onInfo={(it) => setInfoItem(it)}
-            onTrash={() => handleTrash(selectedItems.map((i) => i.id))}
-            onRestore={() => handleRestore(selectedItems.map((i) => i.id))}
-            onDeleteForever={() => handleDeleteForever(selectedItems.map((i) => i.id))}
-          />
+          {(!isVaultView || vaultUnlocked) && (
+            <SelectionBar
+              selectedItems={selectedItems}
+              totalCount={items.length}
+              isTrashView={isTrashView}
+              isVaultView={isVaultView}
+              onClear={() => setSelectedIds(new Set())}
+              onSelectAll={() => setSelectedIds(new Set(items.map((i) => i.id)))}
+              onDownload={() => handleDownloadItems(selectedItems)}
+              onShare={(it) => setShareItem(it)}
+              onRename={(it) => setCreateModal({ mode: 'rename', item: it })}
+              onMove={() => setMoveItemIds(selectedItems.map((i) => i.id))}
+              onCopy={handleCopy}
+              onToggleStar={handleToggleStar}
+              onTagsColor={(it) => setTagsItem(it)}
+              onToggleVault={(inVault) => handleToggleVault(selectedItems.map((i) => i.id), inVault)}
+              onInfo={(it) => setInfoItem(it)}
+              onTrash={() => handleTrash(selectedItems.map((i) => i.id))}
+              onRestore={() => handleRestore(selectedItems.map((i) => i.id))}
+              onDeleteForever={() => handleDeleteForever(selectedItems.map((i) => i.id))}
+            />
+          )}
 
-          {/* Main file list / grid / photo gallery / empty state */}
-          {loading ? (
+          {/* Main file list / grid / photo gallery / vault gate / empty state */}
+          {isVaultView && !vaultUnlocked ? (
+            <VaultGate
+              hasVaultPin={settings?.hasVaultPin}
+              onUnlocked={() => setVaultUnlocked(true)}
+              onPinCreated={(newSettings) => {
+                setSettings(newSettings);
+                showToast('PIN-код Сейфа создан');
+              }}
+            />
+          ) : loading ? (
             <div className="flex flex-col items-center justify-center py-24 text-zinc-400 gap-3">
               <Loader2 className="w-7 h-7 animate-spin text-amber-500" />
               <span className="text-sm">Загрузка файлов...</span>
@@ -875,6 +936,7 @@ function DiskWorkspace() {
       <ContextMenu
         menu={contextMenu}
         isTrashView={isTrashView}
+        isVaultView={isVaultView}
         onClose={() => setContextMenu(null)}
         onOpen={handleOpenItem}
         onDownload={(it) => handleDownloadItems([it])}
@@ -883,6 +945,8 @@ function DiskWorkspace() {
         onMove={(it) => setMoveItemIds([it.id])}
         onCopy={handleCopy}
         onToggleStar={handleToggleStar}
+        onTagsColor={(it) => setTagsItem(it)}
+        onToggleVault={(it, inVault) => handleToggleVault([it.id], inVault)}
         onInfo={(it) => setInfoItem(it)}
         onTrash={(it) => handleTrash([it.id])}
         onRestore={(it) => handleRestore([it.id])}
@@ -987,6 +1051,41 @@ function DiskWorkspace() {
           }}
         />
       )}
+
+      {/* Folder Colors & Tags Modal */}
+      {tagsItem && (
+        <TagsColorModal
+          item={tagsItem}
+          onClose={() => setTagsItem(null)}
+          onSaved={() => {
+            refreshAll();
+            showToast('Метки сохранены');
+          }}
+        />
+      )}
+
+      {/* Kira AI Assistant Panel */}
+      <KiraAssistant
+        open={kiraOpen}
+        onClose={() => setKiraOpen(false)}
+        storage={storage}
+        items={items}
+        onOpenItem={(item) => handleOpenItem(item)}
+        onCreateNote={async (name, content) => {
+          const parent = activeView === 'files' ? currentFolderId : null;
+          const res = await api.createTextFile(name, parent, content);
+          return res.item;
+        }}
+        onRefresh={refreshAll}
+      />
+
+      {/* Persistent Background Audio Player */}
+      <AudioPlayerBar
+        track={activeAudioTrack}
+        playlist={audioPlaylist}
+        onSelectTrack={(t) => setActiveAudioTrack(t)}
+        onClose={() => setActiveAudioTrack(null)}
+      />
 
       {/* Upload Progress Tray */}
       <UploadTray

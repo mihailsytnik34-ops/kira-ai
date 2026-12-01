@@ -118,6 +118,7 @@ class DiskStore {
             quotaMode: (process.env.STORAGE_QUOTA_GB || '').toLowerCase() === 'auto' ? 'auto' : 'custom',
             autoLockMinutes: 0,
             passwordHash: null,
+            vaultPinHash: null,
             sessionSecret: crypto.randomBytes(32).toString('hex'),
             seeded: false,
             ...(parsed.settings || {})
@@ -314,6 +315,9 @@ docker compose up -d
     if (patch.passwordHash !== undefined) {
       this.db.settings.passwordHash = patch.passwordHash;
     }
+    if (patch.vaultPinHash !== undefined) {
+      this.db.settings.vaultPinHash = patch.vaultPinHash;
+    }
     this._save();
     return this.getPublicSettings();
   }
@@ -329,6 +333,7 @@ docker compose up -d
       encryptionEnabled: false,
       storagePath: this.storageRoot,
       hasPassword: Boolean(s.passwordHash || (process.env.AUTH_PASSWORD && process.env.AUTH_PASSWORD.trim())),
+      hasVaultPin: Boolean(s.vaultPinHash),
       envPasswordLocked: Boolean(process.env.AUTH_PASSWORD && process.env.AUTH_PASSWORD.trim())
     };
   }
@@ -365,6 +370,9 @@ docker compose up -d
       starred: Boolean(item.starred),
       trashed: Boolean(item.trashed),
       trashedAt: item.trashedAt || null,
+      vault: Boolean(item.vault),
+      color: item.color || null,
+      tags: Array.isArray(item.tags) ? item.tags : [],
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
       share
@@ -441,6 +449,18 @@ docker compose up -d
     return '/' + crumbs.map((c) => c.name).join('/');
   }
 
+  _isEffectivelyInVault(item) {
+    let curr = item;
+    const seen = new Set();
+    while (curr) {
+      if (curr.vault) return true;
+      if (!curr.parentId || seen.has(curr.parentId)) break;
+      seen.add(curr.parentId);
+      curr = this.db.items[curr.parentId];
+    }
+    return false;
+  }
+
   listItems({ parentId = null, view = 'files', search = '', category = 'all', sortBy = 'name', sortDir = 'asc' } = {}) {
     const all = Object.values(this.db.items);
     const normalizedParent = parentId || null;
@@ -448,8 +468,9 @@ docker compose up -d
 
     let filtered = [];
 
-    if (view === 'trash') {
-      // Top-level trashed items (items explicitly trashed whose parent isn't also trashed)
+    if (view === 'vault') {
+      filtered = all.filter((it) => it.vault && !this._isEffectivelyTrashed(it));
+    } else if (view === 'trash') {
       filtered = all.filter((it) => {
         if (!it.trashed) return false;
         if (!it.parentId) return true;
@@ -457,27 +478,38 @@ docker compose up -d
         return !parent || !this._isEffectivelyTrashed(parent);
       });
     } else if (view === 'starred') {
-      filtered = all.filter((it) => it.starred && !this._isEffectivelyTrashed(it));
+      filtered = all.filter((it) => it.starred && !this._isEffectivelyTrashed(it) && !this._isEffectivelyInVault(it));
     } else if (view === 'recent') {
       filtered = all
-        .filter((it) => it.type === 'file' && !this._isEffectivelyTrashed(it))
+        .filter((it) => it.type === 'file' && !this._isEffectivelyTrashed(it) && !this._isEffectivelyInVault(it))
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 100);
     } else if (view === 'photos') {
       filtered = all.filter(
-        (it) => it.type === 'file' && !this._isEffectivelyTrashed(it) && (it.category === 'image' || it.category === 'video')
+        (it) =>
+          it.type === 'file' &&
+          !this._isEffectivelyTrashed(it) &&
+          !this._isEffectivelyInVault(it) &&
+          (it.category === 'image' || it.category === 'video')
+      );
+    } else if (view === 'music') {
+      filtered = all.filter(
+        (it) => it.type === 'file' && !this._isEffectivelyTrashed(it) && !this._isEffectivelyInVault(it) && it.category === 'audio'
       );
     } else if (view === 'shared') {
-      filtered = all.filter((it) => it.share && !this._isEffectivelyTrashed(it));
+      filtered = all.filter((it) => it.share && !this._isEffectivelyTrashed(it) && !this._isEffectivelyInVault(it));
     } else if (q || (category && category !== 'all')) {
-      // Global search / filter across all non-trashed files
-      filtered = all.filter((it) => !this._isEffectivelyTrashed(it));
+      filtered = all.filter((it) => !this._isEffectivelyTrashed(it) && !this._isEffectivelyInVault(it));
     } else {
-      filtered = all.filter((it) => !it.trashed && (it.parentId || null) === normalizedParent);
+      filtered = all.filter((it) => !it.trashed && !it.vault && (it.parentId || null) === normalizedParent);
     }
 
     if (q) {
-      filtered = filtered.filter((it) => it.name.toLowerCase().includes(q));
+      filtered = filtered.filter((it) => {
+        if (it.name.toLowerCase().includes(q)) return true;
+        if (Array.isArray(it.tags) && it.tags.some((t) => t.toLowerCase().includes(q))) return true;
+        return false;
+      });
     }
 
     if (category && category !== 'all') {
@@ -1025,6 +1057,52 @@ docker compose up -d
       largestFiles,
       hostDisk
     };
+  }
+
+  updateItemMeta(id, { color, tags } = {}) {
+    const item = this.db.items[id];
+    if (!item) throw new Error('Элемент не найден');
+    if (color !== undefined) item.color = color || null;
+    if (Array.isArray(tags)) {
+      item.tags = [...new Set(tags.map((t) => String(t).trim().slice(0, 24)).filter(Boolean))].slice(0, 10);
+    }
+    item.updatedAt = Date.now();
+    this._save();
+    return this.getItem(id);
+  }
+
+  setVaultStatus(ids, inVault) {
+    for (const id of ids) {
+      const item = this.db.items[id];
+      if (!item || item.trashed) continue;
+      item.vault = Boolean(inVault);
+      if (inVault) item.parentId = null;
+      item.updatedAt = Date.now();
+    }
+    this._save();
+  }
+
+  findDuplicates() {
+    const groups = new Map();
+    for (const it of Object.values(this.db.items)) {
+      if (it.type !== 'file' || this._isEffectivelyTrashed(it) || this._isEffectivelyInVault(it)) continue;
+      const key = `${it.size || 0}:${it.name.replace(/\s*\(\d+\)(?=\.[^.]+$|$)/, '').toLowerCase()}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({
+        ...this._serializeItem(it),
+        locationPath: this.getItemPathString(it.id)
+      });
+    }
+    const result = [];
+    for (const items of groups.values()) {
+      if (items.length > 1) {
+        items.sort((a, b) => a.createdAt - b.createdAt);
+        const wastedBytes = items.slice(1).reduce((s, f) => s + (f.size || 0), 0);
+        result.push({ name: items[0].name, size: items[0].size, wastedBytes, items });
+      }
+    }
+    result.sort((a, b) => b.wastedBytes - a.wastedBytes);
+    return result;
   }
 }
 

@@ -175,6 +175,21 @@ export function FileGrid({
                   </span>
                 )}
               </div>
+              {Array.isArray(item.tags) && item.tags.length > 0 && (
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {item.tags.slice(0, 2).map((t) => (
+                    <span
+                      key={t}
+                      className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-100/80 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-medium truncate max-w-[80px]"
+                    >
+                      #{t}
+                    </span>
+                  ))}
+                  {item.tags.length > 2 && (
+                    <span className="text-[10px] text-zinc-400">+{item.tags.length - 2}</span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         );

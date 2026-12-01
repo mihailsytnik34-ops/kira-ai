@@ -224,6 +224,36 @@ export const api = {
     return currentMode === 'local' ? localEngine.emptyTrash() : request('/api/trash/empty', { method: 'POST' });
   },
 
+  // Meta (folder color + tags), Secret Vault & Duplicates
+  async updateItemMeta(id, meta) {
+    await detectMode();
+    return currentMode === 'local'
+      ? localEngine.updateItemMeta(id, meta)
+      : request(`/api/files/${id}/meta`, { method: 'PATCH', body: JSON.stringify(meta) });
+  },
+  async setVaultStatus(ids, inVault) {
+    await detectMode();
+    return currentMode === 'local'
+      ? localEngine.setVaultStatus(ids, inVault)
+      : request('/api/files/vault', { method: 'POST', body: JSON.stringify({ ids, inVault }) });
+  },
+  async findDuplicates() {
+    await detectMode();
+    return currentMode === 'local' ? localEngine.findDuplicates() : request('/api/duplicates');
+  },
+  async setupVaultPin(pin) {
+    await detectMode();
+    return currentMode === 'local'
+      ? localEngine.setupVaultPin(pin)
+      : request('/api/vault/setup', { method: 'POST', body: JSON.stringify({ pin }) });
+  },
+  async verifyVaultPin(pin) {
+    await detectMode();
+    return currentMode === 'local'
+      ? localEngine.verifyVaultPin(pin)
+      : request('/api/vault/verify', { method: 'POST', body: JSON.stringify({ pin }) });
+  },
+
   // Share
   async createShare(id, opts) {
     await detectMode();

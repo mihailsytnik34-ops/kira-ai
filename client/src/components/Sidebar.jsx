@@ -6,13 +6,16 @@ import {
   HardDrive,
   Clock,
   Image as ImageIcon,
+  Music,
   Star,
+  Shield,
   Link2,
   Trash2,
   FolderPlus,
   FilePlus2,
   FolderUp,
   Settings,
+  Sparkles,
   X
 } from 'lucide-react';
 import { formatBytes, CATEGORY_COLORS } from '../utils/format';
@@ -21,7 +24,9 @@ const NAV_ITEMS = [
   { id: 'files', label: 'Файлы', icon: HardDrive },
   { id: 'recent', label: 'Последние', icon: Clock },
   { id: 'photos', label: 'Фото', icon: ImageIcon },
+  { id: 'music', label: 'Музыка', icon: Music },
   { id: 'starred', label: 'Избранное', icon: Star },
+  { id: 'vault', label: 'Сейф', icon: Shield },
   { id: 'shared', label: 'Общий доступ', icon: Link2 },
   { id: 'trash', label: 'Корзина', icon: Trash2 }
 ];
@@ -36,6 +41,7 @@ export function Sidebar({
   onCreateFolderClick,
   onCreateDocClick,
   onOpenSettings,
+  onOpenKiraAI,
   mobileOpen,
   onCloseMobile
 }) {
@@ -236,8 +242,19 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Storage usage card */}
-      <div className="p-4 border-t border-zinc-200/80 dark:border-zinc-800/80">
+      {/* Kira AI button + Storage usage card */}
+      <div className="p-4 border-t border-zinc-200/80 dark:border-zinc-800/80 space-y-2.5">
+        <button
+          onClick={() => {
+            onOpenKiraAI?.();
+            onCloseMobile?.();
+          }}
+          className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 dark:bg-yd-yellow dark:hover:bg-yd-yellowHover text-white dark:text-zinc-900 font-semibold text-xs shadow-sm transition"
+        >
+          <Sparkles className="w-3.5 h-3.5 text-yd-yellow dark:text-zinc-900" />
+          <span>⬡ Спросить Kira AI</span>
+        </button>
+
         <div className="bg-white dark:bg-yd-darkCard rounded-2xl p-3.5 border border-zinc-200/80 dark:border-zinc-700/70">
           <div className="flex items-baseline justify-between mb-1.5">
             <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-100">

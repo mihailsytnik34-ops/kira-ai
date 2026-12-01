@@ -125,6 +125,15 @@ export function FileList({
                               <Link2 className="w-3.5 h-3.5" />
                             </span>
                           )}
+                          {Array.isArray(item.tags) &&
+                            item.tags.slice(0, 3).map((t) => (
+                              <span
+                                key={t}
+                                className="hidden sm:inline-block text-[10px] px-1.5 py-0.5 rounded-md bg-amber-100/80 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-medium shrink-0"
+                              >
+                                #{t}
+                              </span>
+                            ))}
                         </div>
                         {item.locationPath && item.locationPath !== '/' && (
                           <div className="text-[11px] text-zinc-400 truncate">{item.locationPath}</div>

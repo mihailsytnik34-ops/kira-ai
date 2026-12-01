@@ -18,6 +18,7 @@ import {
 import { api } from '../api';
 import { formatBytes, formatDate } from '../utils/format';
 import { FileIcon } from './FileIcon';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 export function PreviewModal({
   item,
@@ -48,6 +49,7 @@ export function PreviewModal({
   const isAudio = item?.category === 'audio';
   const isPdf = item?.mimeType === 'application/pdf' || item?.name?.toLowerCase().endsWith('.pdf');
   const isText = item?.editable && !isImage;
+  const isMarkdown = Boolean(item?.name?.toLowerCase().endsWith('.md') || item?.name?.toLowerCase().endsWith('.markdown'));
 
   useEffect(() => {
     let active = true;
@@ -306,6 +308,22 @@ export function PreviewModal({
                 autoFocus
                 spellCheck={false}
                 className="flex-1 w-full p-5 sm:p-6 bg-zinc-950 text-zinc-100 font-mono text-sm leading-relaxed outline-none resize-none"
+              />
+            ) : isMarkdown ? (
+              <MarkdownRenderer
+                content={textContent}
+                onToggleCheckbox={async (lineIdx, checked) => {
+                  const lines = textContent.split('\n');
+                  if (lines[lineIdx]) {
+                    lines[lineIdx] = lines[lineIdx].replace(/\[([ xX])\]/, checked ? '[x]' : '[ ]');
+                    const updatedText = lines.join('\n');
+                    setTextContent(updatedText);
+                    try {
+                      const res = await api.saveTextContent(item.id, updatedText);
+                      onFileUpdated?.(res.item);
+                    } catch {}
+                  }
+                }}
               />
             ) : (
               <pre className="flex-1 overflow-auto p-5 sm:p-7 font-mono text-[13.5px] leading-relaxed text-zinc-200 whitespace-pre-wrap break-words">

@@ -465,6 +465,18 @@ function isEffectivelyTrashed(state, item) {
   return false;
 }
 
+function isEffectivelyInVault(state, item) {
+  let curr = item;
+  const seen = new Set();
+  while (curr) {
+    if (curr.vault) return true;
+    if (!curr.parentId || seen.has(curr.parentId)) break;
+    seen.add(curr.parentId);
+    curr = state.items[curr.parentId];
+  }
+  return false;
+}
+
 function folderStats(state, folderId) {
   let count = 0;
   let size = 0;
@@ -527,6 +539,9 @@ function serialize(state, it) {
     starred: Boolean(it.starred),
     trashed: Boolean(it.trashed),
     trashedAt: it.trashedAt || null,
+    vault: Boolean(it.vault),
+    color: it.color || null,
+    tags: Array.isArray(it.tags) ? it.tags : [],
     createdAt: it.createdAt,
     updatedAt: it.updatedAt,
     blobId: it.blobId || null,
@@ -624,6 +639,7 @@ export const localEngine = {
           ? 'Зашифрованное хранилище AES-256-GCM (IndexedDB)'
           : 'Локальное хранилище браузера (IndexedDB)',
         hasPassword,
+        hasVaultPin: Boolean(state.settings.vaultPinHash),
         envPasswordLocked: false
       }
     };
@@ -677,7 +693,9 @@ export const localEngine = {
     const p = parentId || null;
 
     let list = [];
-    if (view === 'trash') {
+    if (view === 'vault') {
+      list = all.filter((it) => it.vault && !isEffectivelyTrashed(state, it));
+    } else if (view === 'trash') {
       list = all.filter((it) => {
         if (!it.trashed) return false;
         if (!it.parentId) return true;
@@ -685,23 +703,39 @@ export const localEngine = {
         return !parent || !isEffectivelyTrashed(state, parent);
       });
     } else if (view === 'starred') {
-      list = all.filter((it) => it.starred && !isEffectivelyTrashed(state, it));
+      list = all.filter((it) => it.starred && !isEffectivelyTrashed(state, it) && !isEffectivelyInVault(state, it));
     } else if (view === 'recent') {
       list = all
-        .filter((it) => it.type === 'file' && !isEffectivelyTrashed(state, it))
+        .filter((it) => it.type === 'file' && !isEffectivelyTrashed(state, it) && !isEffectivelyInVault(state, it))
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, 100);
     } else if (view === 'photos') {
-      list = all.filter((it) => it.type === 'file' && !isEffectivelyTrashed(state, it) && (it.category === 'image' || it.category === 'video'));
+      list = all.filter(
+        (it) =>
+          it.type === 'file' &&
+          !isEffectivelyTrashed(state, it) &&
+          !isEffectivelyInVault(state, it) &&
+          (it.category === 'image' || it.category === 'video')
+      );
+    } else if (view === 'music') {
+      list = all.filter(
+        (it) => it.type === 'file' && !isEffectivelyTrashed(state, it) && !isEffectivelyInVault(state, it) && it.category === 'audio'
+      );
     } else if (view === 'shared') {
       list = [];
     } else if (q || (category && category !== 'all')) {
-      list = all.filter((it) => !isEffectivelyTrashed(state, it));
+      list = all.filter((it) => !isEffectivelyTrashed(state, it) && !isEffectivelyInVault(state, it));
     } else {
-      list = all.filter((it) => !it.trashed && (it.parentId || null) === p);
+      list = all.filter((it) => !it.trashed && !it.vault && (it.parentId || null) === p);
     }
 
-    if (q) list = list.filter((it) => it.name.toLowerCase().includes(q));
+    if (q) {
+      list = list.filter((it) => {
+        if (it.name.toLowerCase().includes(q)) return true;
+        if (Array.isArray(it.tags) && it.tags.some((t) => t.toLowerCase().includes(q))) return true;
+        return false;
+      });
+    }
     if (category && category !== 'all') list = list.filter((it) => it.type === 'file' && it.category === category);
 
     const mapped = list.map((it) => {
@@ -1253,5 +1287,71 @@ export const localEngine = {
 
     await saveState();
     return { restoredFiles, folderName: restoreRoot.item.name };
+  },
+
+  async updateItemMeta(id, { color, tags } = {}) {
+    const state = await loadState();
+    const it = state.items[id];
+    if (!it) throw new Error('Элемент не найден');
+    if (color !== undefined) it.color = color || null;
+    if (Array.isArray(tags)) {
+      it.tags = [...new Set(tags.map((t) => String(t).trim().slice(0, 24)).filter(Boolean))].slice(0, 10);
+    }
+    it.updatedAt = Date.now();
+    await saveState();
+    return { item: serialize(state, it) };
+  },
+
+  async setVaultStatus(ids, inVault) {
+    const state = await loadState();
+    for (const id of ids) {
+      const it = state.items[id];
+      if (!it || it.trashed) continue;
+      it.vault = Boolean(inVault);
+      if (inVault) it.parentId = null;
+      it.updatedAt = Date.now();
+    }
+    await saveState();
+    return { ok: true };
+  },
+
+  async findDuplicates() {
+    const state = await loadState();
+    const groups = new Map();
+    for (const it of Object.values(state.items)) {
+      if (it.type !== 'file' || isEffectivelyTrashed(state, it) || isEffectivelyInVault(state, it)) continue;
+      const baseName = it.name.replace(/\s*\(\d+\)(?=\.[^.]+$|$)/, '').toLowerCase();
+      const key = `${it.size || 0}:${baseName}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ ...serialize(state, it), locationPath: pathOf(state, it.id) });
+    }
+    const result = [];
+    for (const items of groups.values()) {
+      if (items.length > 1) {
+        items.sort((a, b) => a.createdAt - b.createdAt);
+        const wastedBytes = items.slice(1).reduce((s, f) => s + (f.size || 0), 0);
+        result.push({ name: items[0].name, size: items[0].size, wastedBytes, items });
+      }
+    }
+    result.sort((a, b) => b.wastedBytes - a.wastedBytes);
+    return { groups: result };
+  },
+
+  async setupVaultPin(pin) {
+    const clean = String(pin || '').trim();
+    if (clean.length < 4) throw new Error('PIN-код Сейфа должен содержать минимум 4 символа');
+    const state = await loadState();
+    state.settings.vaultPinHash = await hashPasswordPBKDF2(clean);
+    await saveState();
+    const st = await this.authStatus();
+    return { ok: true, settings: st.settings };
+  },
+
+  async verifyVaultPin(pin) {
+    const state = await loadState();
+    if (!state.settings.vaultPinHash) return { ok: true };
+    const ok = await verifyPasswordPBKDF2(String(pin || '').trim(), state.settings.vaultPinHash);
+    if (!ok) throw new Error('Неверный PIN-код Сейфа');
+    return { ok: true };
   }
 };
