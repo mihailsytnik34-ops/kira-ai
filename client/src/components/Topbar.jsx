@@ -16,6 +16,8 @@ import {
 
 const FILTER_CHIPS = [
   { id: 'all', label: 'Все' },
+  { id: 'smart_notes', label: '📝 Заметки' },
+  { id: 'smart_large', label: '🔥 Крупные >10 МБ' },
   { id: 'image', label: 'Фото' },
   { id: 'video', label: 'Видео' },
   { id: 'document', label: 'Документы' },
@@ -45,6 +47,7 @@ export function Topbar({
   onOpenMobileMenu,
   onOpenSettings,
   onOpenKiraAI,
+  onOpenCommandPalette,
   hasPassword,
   onLogout,
   activeView
@@ -60,23 +63,34 @@ export function Topbar({
           <Menu className="w-5 h-5" />
         </button>
 
-        {/* Search bar */}
+          {/* Search bar */}
         <div className="relative flex-1 max-w-2xl">
           <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Поиск файлов и папок на Диске..."
-            className="w-full pl-10 pr-9 py-2.5 text-sm rounded-xl bg-zinc-100/90 dark:bg-yd-darkCard border border-transparent focus:border-amber-400 focus:bg-white dark:focus:bg-zinc-900 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 outline-none transition"
+            placeholder="Поиск файлов, тегов и заметок..."
+            className="w-full pl-10 pr-16 py-2.5 text-sm rounded-xl bg-zinc-100/90 dark:bg-yd-darkCard border border-transparent focus:border-yd-yellow focus:bg-white dark:focus:bg-zinc-900 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 outline-none transition"
           />
-          {search && (
+          {search ? (
             <button
               onClick={() => onSearchChange('')}
               className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
             >
               <X className="w-4 h-4" />
             </button>
+          ) : (
+            onOpenCommandPalette && (
+              <button
+                type="button"
+                onClick={onOpenCommandPalette}
+                title="Быстрая палитра команд (Ctrl+K)"
+                className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-lg bg-zinc-200/80 dark:bg-zinc-800 text-[10px] font-bold text-zinc-500 dark:text-zinc-400 hover:text-yd-yellow absolute right-2.5 top-1/2 -translate-y-1/2"
+              >
+                Ctrl+K
+              </button>
+            )
           )}
         </div>
 

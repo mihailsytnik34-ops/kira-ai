@@ -20,11 +20,13 @@ import {
   LayoutGrid,
   Mic,
   ScanLine,
-  PenTool
+  PenTool,
+  Home
 } from 'lucide-react';
 import { formatBytes, CATEGORY_COLORS } from '../utils/format';
 
 const NAV_ITEMS = [
+  { id: 'home', label: 'Главная', icon: Home },
   { id: 'files', label: 'Файлы', icon: HardDrive },
   { id: 'recent', label: 'Последние', icon: Clock },
   { id: 'photos', label: 'Фото', icon: ImageIcon },

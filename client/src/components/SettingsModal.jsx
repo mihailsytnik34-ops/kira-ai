@@ -26,7 +26,14 @@ import {
   registerBiometrics,
   removeBiometrics
 } from '../utils/biometrics';
-import { ACCENT_THEMES, loadAccentTheme, applyAccentTheme } from '../utils/themes';
+import {
+  ACCENT_THEMES,
+  loadAccentTheme,
+  applyAccentTheme,
+  VISUAL_STYLES,
+  loadVisualStyle,
+  applyVisualStyle
+} from '../utils/themes';
 import { hasDecoyPin, setDecoyPin } from '../utils/organizerStore';
 
 const QUOTA_PRESETS = [
@@ -64,6 +71,7 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
   const [bioSupported, setBioSupported] = useState(false);
   const [bioEnabled, setBioEnabled] = useState(() => isBiometricsRegistered());
   const [accentTheme, setAccentTheme] = useState(() => loadAccentTheme());
+  const [visualStyle, setVisualStyle] = useState(() => loadVisualStyle());
   const [decoyEnabled, setDecoyEnabled] = useState(() => hasDecoyPin());
   const [decoyPinInput, setDecoyPinInput] = useState('');
   const restoreInputRef = useRef(null);
@@ -527,6 +535,31 @@ export function SettingsModal({ settings, storage, onClose, onSaved, onOpenItem,
                         <span className="text-xs font-bold truncate">{t.name}</span>
                       </div>
                       <div className="text-[10px] text-zinc-500 leading-tight">{t.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Visual Style (Carbon / Glass / Minimal) */}
+              <div className="pt-2">
+                <label className="block text-xs font-medium text-zinc-500 mb-2">Стиль интерфейса</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {VISUAL_STYLES.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        setVisualStyle(applyVisualStyle(s.id));
+                        setMessage(`Стиль «${s.name}» применён!`);
+                      }}
+                      className={`p-2.5 rounded-2xl border text-left transition ${
+                        visualStyle === s.id
+                          ? 'border-yd-yellow bg-orange-500/10 ring-2 ring-yd-yellow/40'
+                          : 'border-zinc-200 dark:border-zinc-700 hover:border-zinc-400'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{s.name}</div>
+                      <div className="text-[10px] text-zinc-500 mt-0.5 leading-tight">{s.desc}</div>
                     </button>
                   ))}
                 </div>
