@@ -116,10 +116,14 @@ export function loadAiConfig() {
 }
 
 export function sanitizeApiKey(raw) {
-  return String(raw || '')
-    .trim()
+  const normalized = String(raw || '')
     .replace(/\\_/g, '_')
-    .replace(/\s+/g, '');
+    .replace(/["'`«»]/g, '')
+    .trim();
+  // If user pasted a phrase like "gsk_xxx ключ" or "Key: AIza...", extract the key token
+  const tokenMatch = normalized.match(/(gsk_[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{25,}|sk-or-v1-[A-Za-z0-9_-]{20,})/);
+  if (tokenMatch) return tokenMatch[1];
+  return normalized.replace(/\s+/g, '');
 }
 
 export function detectProviderFromKey(raw) {
@@ -195,10 +199,17 @@ export function extractActionFromReply(text) {
 }
 
 export async function callAiProvider({ config, history, userMessage, attachment, diskContext }) {
-  const { provider, apiKey, model, customUrl, persona } = config;
+  let { provider, apiKey, model, customUrl, persona } = config;
   const key = sanitizeApiKey(apiKey);
   if (provider !== 'custom' && !key) {
     throw new Error('NO_KEY');
+  }
+
+  // Auto-correct provider if the key clearly belongs to another provider (e.g. gsk_ pasted while OpenRouter was selected)
+  const detected = detectProviderFromKey(key);
+  if (detected && provider !== 'custom' && detected.provider !== provider) {
+    provider = detected.provider;
+    model = detected.model;
   }
 
   const systemPrompt = buildSystemInstruction({ personaId: persona, diskContext });
@@ -308,9 +319,20 @@ export async function callAiProvider({ config, history, userMessage, attachment,
   if (!resp.ok) {
     const errData = await resp.json().catch(() => ({}));
     const detail = errData?.error?.message || errData?.message || `HTTP ${resp.status}`;
-    if (resp.status === 401) throw new Error('Неверный API-ключ. Проверьте ключ в настройках Kira AI.');
+    const provLabel = AI_PROVIDERS.find((p) => p.id === provider)?.name || provider;
+    const masked = key.length > 10 ? `${key.slice(0, 6)}…${key.slice(-4)}` : 'короткий ключ';
+    if (resp.status === 401) {
+      throw new Error(
+        `Ключ (${masked}) отклонён сервером ${provLabel}: ${detail}. Возможно, ключ отозван, неполный или создан не на том сервисе — создайте новый ключ и вставьте его сюда.`
+      );
+    }
+    if (resp.status === 403) {
+      throw new Error(
+        `Сервер ${provLabel} заблокировал запрос (403: ${detail}). Если вы без VPN — переключитесь на OpenRouter (работает без VPN) или включите VPN.`
+      );
+    }
     if (resp.status === 429) throw new Error('Превышен бесплатный лимит запросов в минуту. Подождите 10–15 сек.');
-    throw new Error(`Ошибка API (${resp.status}): ${detail}`);
+    throw new Error(`Ошибка ${provLabel} (${resp.status}): ${detail}`);
   }
 
   const data = await resp.json();
