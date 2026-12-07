@@ -41,6 +41,7 @@ export function HomeDashboard({
   onOpenKira,
   onAskKira,
   onOpenPalette,
+  onDailyNote,
   onOpenRecorder,
   onOpenScanner,
   onOpenTranslator,
@@ -123,6 +124,9 @@ export function HomeDashboard({
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-950 text-xs font-extrabold shadow-lg transition active:scale-95"
             >
               <Sparkles className="w-4 h-4" /> План дня от Киры
+            </button>
+            <button onClick={onDailyNote} className="px-3.5 py-2.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold transition">
+              📝 Заметка дня
             </button>
             <button
               onClick={onOpenPalette}

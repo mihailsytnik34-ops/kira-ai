@@ -627,10 +627,12 @@ export function KiraAssistant({
             const hits = await searchDiskTextContent(api, q);
             if (hits.length) {
               ragContext =
-                '\n\nНАЙДЕНО ПО ВСЕМ ЗАМЕТКАМ И ФАЙЛАМ НА ДИСКЕ (используй в ответе):\n' +
+                '\n\nНАЙДЕНО В ТЕКСТОВЫХ ФАЙЛАХ (не включая Сейф и корзину) (используй в ответе):\n' +
                 hits.map((h) => `• Файл «${h.item.name}»: ${h.snippet}`).join('\n');
             }
-          } catch {}
+          } catch (err) {
+            throw new Error(`Поиск по диску не удался: ${err.message}`);
+          }
         }
 
         const rawReply = await callAiProvider({
@@ -853,8 +855,11 @@ export function KiraAssistant({
           ))}
           <button
             type="button"
-            onClick={() => setSearchAllDisk((v) => !v)}
-            title="Сканировать содержимое всех заметок на Диске при ответе (RAG)"
+            onClick={() => {
+              if (!searchAllDisk && !window.confirm('Найденные фрагменты текстовых файлов могут быть отправлены выбранному ИИ-провайдеру вместе с запросом. Сейф и корзина не просматриваются. Включить поиск?')) return;
+              setSearchAllDisk((v) => !v);
+            }}
+            title="Искать текстовые файлы до 1 МБ во всех обычных папках. Найденные фрагменты отправляются выбранному ИИ-провайдеру. Сейф и корзина исключены."
             className={`px-2 py-1 rounded-lg font-semibold transition ${
               searchAllDisk ? 'bg-orange-500/30 border border-yd-yellow text-yd-yellow' : 'bg-white/10 text-zinc-300'
             }`}

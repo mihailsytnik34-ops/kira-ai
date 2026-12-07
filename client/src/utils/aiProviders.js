@@ -1,4 +1,5 @@
 import { getKiraMemory, getCustomAgents } from './organizerStore';
+import { listAllDiskFiles } from './diskSearch';
 
 export const AI_PROVIDERS = [
   {
@@ -564,8 +565,8 @@ export async function runQuickTextAiAction({ mode, text, config: customCfg }) {
 
 // ==================== Full-Text Search Across Disk Notes (RAG) ====================
 export async function searchDiskTextContent(apiClient, query) {
-  const res = await apiClient.listFiles({ view: 'recent' });
-  const textFiles = (res.items || []).filter((f) => f.type === 'file' && f.editable).slice(0, 40);
+  const files = await listAllDiskFiles(apiClient);
+  const textFiles = files.filter((f) => f.editable && Number.isFinite(f.size) && f.size <= 1024 * 1024);
   const terms = String(query || '')
     .toLowerCase()
     .split(/\s+/)
@@ -582,7 +583,8 @@ export async function searchDiskTextContent(apiClient, query) {
         if (lower.includes(t)) score += 1;
       }
       if (score > 0 || !terms.length) {
-        hits.push({ item: f, score, snippet: body.slice(0, 1200) });
+        const pos = terms.map(term => body.toLowerCase().indexOf(term)).find(index => index >= 0) ?? 0;
+        hits.push({ item: f, score, snippet: body.slice(Math.max(0, pos - 200), Math.max(0, pos - 200) + 1200) });
       }
     } catch {}
   }

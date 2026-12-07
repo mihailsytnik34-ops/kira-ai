@@ -3,9 +3,10 @@
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 function decodeBase32(secret) {
-  const clean = String(secret || '')
-    .toUpperCase()
-    .replace(/[^A-Z2-7]/g, '');
+  const clean = String(secret || '').toUpperCase().replace(/\s+/g, '').replace(/=+$/, '');
+  if (!clean || /[^A-Z2-7]/.test(clean) || clean.length < 2) {
+    throw new Error('Неверный секрет Base32');
+  }
   let bits = '';
   for (const ch of clean) {
     const val = BASE32_ALPHABET.indexOf(ch);
@@ -22,15 +23,21 @@ function decodeBase32(secret) {
 export function parseOtpAuthUri(input) {
   const str = String(input || '').trim();
   if (str.toLowerCase().startsWith('otpauth://')) {
-    try {
-      const u = new URL(str);
-      const label = decodeURIComponent(u.pathname.replace(/^\/totp\/|^\/hotp\/|^\//i, ''));
-      const secret = u.searchParams.get('secret') || '';
-      const issuer = u.searchParams.get('issuer') || (label.includes(':') ? label.split(':')[0] : 'Сервис');
-      const account = label.includes(':') ? label.split(':').slice(1).join(':') : label;
-      return { issuer: issuer.trim(), account: account.trim(), secret: secret.replace(/\s+/g, '').toUpperCase() };
-    } catch {}
+    let u;
+    try { u = new URL(str); } catch { throw new Error('Неверный формат otpauth-ссылки'); }
+    if (u.hostname.toLowerCase() !== 'totp') throw new Error('Поддерживаются только TOTP-ссылки, не HOTP');
+    if ((u.searchParams.get('algorithm') || 'SHA1').toUpperCase() !== 'SHA1' ||
+        Number(u.searchParams.get('digits') || 6) !== 6 || Number(u.searchParams.get('period') || 30) !== 30) {
+      throw new Error('Поддерживаются только TOTP SHA1 с 6 цифрами и периодом 30 секунд');
+    }
+    const label = decodeURIComponent(u.pathname.replace(/^\//, ''));
+    const secret = u.searchParams.get('secret') || '';
+    const issuer = u.searchParams.get('issuer') || (label.includes(':') ? label.split(':')[0] : 'Сервис');
+    const account = label.includes(':') ? label.split(':').slice(1).join(':') : label;
+    decodeBase32(secret);
+    return { issuer: issuer.trim(), account: account.trim(), secret: secret.replace(/\s+/g, '').toUpperCase() };
   }
+  decodeBase32(str);
   return { issuer: '', account: '', secret: str.replace(/\s+/g, '').toUpperCase() };
 }
 

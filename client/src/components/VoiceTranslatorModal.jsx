@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { X, Languages, Mic, MicOff, Volume2, ArrowLeftRight, Loader2 } from 'lucide-react';
 import { translateWithAi } from '../utils/aiProviders';
 
@@ -21,6 +21,26 @@ export function VoiceTranslatorModal({ open, onClose }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const recRef = useRef(null);
+  const sessionRef = useRef(0);
+
+  useEffect(() => {
+    if (!open) return;
+    const session = ++sessionRef.current;
+    return () => {
+      if (sessionRef.current === session) sessionRef.current++;
+      const rec = recRef.current;
+      if (rec) {
+        rec.onresult = null;
+        rec.onend = null;
+        rec.onerror = null;
+        try { rec.abort(); } catch {}
+      }
+      recRef.current = null;
+      window.speechSynthesis?.cancel();
+      setListeningSide('');
+      setBusy(false);
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -38,14 +58,16 @@ export function VoiceTranslatorModal({ open, onClose }) {
     if (!sourceText.trim()) return;
     setBusy(true);
     setError('');
+    const session = sessionRef.current;
     try {
       const res = await translateWithAi({ text: sourceText.trim(), targetLangName: targetLang.name });
+      if (session !== sessionRef.current) return;
       setTranslated(res);
       speak(res, targetLang.code);
     } catch (err) {
-      setError(err.message === 'NO_KEY' ? 'Подключите бесплатный ключ в Kira AI' : err.message);
+      if (session === sessionRef.current) setError(err.message === 'NO_KEY' ? 'Подключите ключ в Kira AI' : err.message);
     } finally {
-      setBusy(false);
+      if (session === sessionRef.current) setBusy(false);
     }
   };
 
@@ -74,10 +96,13 @@ export function VoiceTranslatorModal({ open, onClose }) {
       setListeningSide('');
       if (finalStr.trim()) runTranslate(finalStr, dst);
     };
-    rec.onerror = () => setListeningSide('');
+    rec.onerror = (event) => {
+      setListeningSide('');
+      setError(`Ошибка распознавания речи: ${event.error || 'неизвестная ошибка'}`);
+    };
     recRef.current = rec;
     setListeningSide(side);
-    rec.start();
+    try { rec.start(); } catch (err) { setListeningSide(''); setError(`Не удалось начать запись: ${err.message}`); }
   };
 
   return (

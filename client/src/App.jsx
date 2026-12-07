@@ -47,6 +47,7 @@ import { VoiceTranslatorModal } from './components/VoiceTranslatorModal';
 import { ConverterPdfModal } from './components/ConverterPdfModal';
 import { VideoRecorderModal } from './components/VideoRecorderModal';
 import { KnowledgeGraphModal } from './components/KnowledgeGraphModal';
+import { DuplicateFinderModal } from './components/DuplicateFinderModal';
 import { consumeKeyFromUrlHash } from './utils/aiProviders';
 import { getExpiredFileIds, clearExpiredIds } from './utils/organizerStore';
 
@@ -183,6 +184,7 @@ function DiskWorkspace() {
   const [converterOpen, setConverterOpen] = useState(false);
   const [videoRecOpen, setVideoRecOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
+  const [duplicatesOpen, setDuplicatesOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [qrData, setQrData] = useState(null); // { text, title }
   const lastEscTimeRef = useRef(0);
@@ -300,13 +302,16 @@ function DiskWorkspace() {
       // Auto-expire temporary TTL files on boot
       const expired = getExpiredFileIds();
       if (expired.length) {
-        api.trashItems(expired).catch(() => {});
-        clearExpiredIds(expired);
+        api.trashItems(expired).then(() => {
+          clearExpiredIds(expired);
+          fetchFiles();
+          fetchStorage();
+        }).catch((err) => showToast(`Не удалось переместить просроченные файлы: ${err.message}`, 'error'));
       }
       fetchFiles();
       fetchStorage();
     }
-  }, [authChecked, authenticated, fetchFiles, fetchStorage]);
+  }, [authChecked, authenticated, fetchFiles, fetchStorage, showToast]);
 
   const refreshAll = useCallback(() => {
     fetchFiles();
@@ -588,28 +593,6 @@ function DiskWorkspace() {
     showToast('Перемещено');
   };
 
-  // Global shortcuts: Ctrl+K Command Palette & Double-Esc Panic Lock
-  useEffect(() => {
-    const onGlobalKey = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-        return;
-      }
-      if (e.key === 'Escape' && settings?.hasPassword) {
-        const now = Date.now();
-        if (now - lastEscTimeRef.current < 420) {
-          lastEscTimeRef.current = 0;
-          handleLogout();
-        } else {
-          lastEscTimeRef.current = now;
-        }
-      }
-    };
-    window.addEventListener('keydown', onGlobalKey);
-    return () => window.removeEventListener('keydown', onGlobalKey);
-  }, [settings?.hasPassword]);
-
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -665,6 +648,28 @@ function DiskWorkspace() {
     setActiveAudioTrack(null);
     setAuthenticated(false);
   }, []);
+
+  // Global shortcuts: Ctrl+K Command Palette & Double-Esc Panic Lock
+  useEffect(() => {
+    const onGlobalKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+        return;
+      }
+      if (e.key === 'Escape' && settings?.hasPassword) {
+        const now = Date.now();
+        if (now - lastEscTimeRef.current < 420) {
+          lastEscTimeRef.current = 0;
+          handleLogout();
+        } else {
+          lastEscTimeRef.current = now;
+        }
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [settings?.hasPassword, handleLogout]);
 
   // Auto-lock timer when idle (if password & autoLockMinutes enabled)
   useEffect(() => {
@@ -957,15 +962,29 @@ function DiskWorkspace() {
           {activeView === 'home' && !search ? (
             <div className="p-4 lg:px-6">
               <HomeDashboard
+                settings={settings}
                 storage={storage}
-                recentFiles={recentFilesCache}
+                recentItems={recentFilesCache}
                 onOpenItem={handleOpenItem}
                 onSelectView={handleSelectView}
                 onOpenKira={(prompt) => {
                   if (prompt) setKiraInitialPrompt(prompt);
                   setKiraOpen(true);
                 }}
-                onOpenCommandPalette={() => setPaletteOpen(true)}
+                onAskKira={(prompt) => { setKiraInitialPrompt(prompt); setKiraOpen(true); }}
+                onOpenPalette={() => setPaletteOpen(true)}
+                onDailyNote={async () => {
+                  try {
+                    const now = new Date();
+                    const date = [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-');
+                    const name = `Дневник ${date}.md`;
+                    const result = await api.listFiles({ search: name });
+                    const existing = (result.items || []).find((f) => f.type === 'file' && f.name === name);
+                    const item = existing || (await api.createTextFile(name, null, `# ${date}\n\n## Планы\n\n## Заметки\n`)).item;
+                    setPreviewItem(item);
+                    refreshAll();
+                  } catch (err) { showToast(`Не удалось открыть заметку дня: ${err.message}`, 'error'); }
+                }}
                 onOpenRecorder={() => setRecorderOpen(true)}
                 onOpenScanner={() => setScannerOpen(true)}
                 onOpenTranslator={() => setTranslatorOpen(true)}
@@ -986,6 +1005,7 @@ function DiskWorkspace() {
                 onOpenConverter={() => setConverterOpen(true)}
                 onOpenVideoRecorder={() => setVideoRecOpen(true)}
                 onOpenGraph={() => setGraphOpen(true)}
+                onOpenDuplicates={() => setDuplicatesOpen(true)}
               />
             </div>
           ) : isVaultView && !vaultUnlocked ? (
@@ -1173,7 +1193,9 @@ function DiskWorkspace() {
           }}
           onOpenWikiLink={async (targetName) => {
             try {
-              const rec = await api.listFiles({ view: 'recent' });
+              const name = targetName.trim();
+              if (!name) return;
+              const rec = await api.listFiles({ search: name.replace(/\.(md|txt)$/i, '') });
               const found = (rec.items || []).find(
                 (f) =>
                   f.type === 'file' &&
@@ -1190,7 +1212,9 @@ function DiskWorkspace() {
                 setPreviewItem(created.item);
                 showToast(`Создана связанная заметка «${created.item.name}»`);
               }
-            } catch {}
+            } catch (err) {
+              showToast(`Не удалось открыть заметку: ${err.message}`, 'error');
+            }
           }}
           onAskKiraPrompt={(prompt) => {
             setKiraInitialPrompt(prompt);
@@ -1389,26 +1413,26 @@ function DiskWorkspace() {
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        files={recentFilesCache.length ? recentFilesCache : items}
-        onOpenItem={(item) => handleOpenItem(item)}
+        allFiles={recentFilesCache.length ? recentFilesCache : items}
+        onOpenFile={handleOpenItem}
         onSelectView={handleSelectView}
-        onOpenKira={(prompt) => {
-          if (prompt) setKiraInitialPrompt(prompt);
-          setKiraOpen(true);
-        }}
-        onCreateNote={() => setCreateModal({ mode: 'doc' })}
-        onOpenRecorder={() => setRecorderOpen(true)}
-        onOpenScanner={() => setScannerOpen(true)}
-        onOpenTranslator={() => setTranslatorOpen(true)}
-        onOpenConverter={() => setConverterOpen(true)}
-        onOpenVideoRecorder={() => setVideoRecOpen(true)}
-        onOpenGraph={() => setGraphOpen(true)}
-        onOpenSettings={() => setSettingsOpen(true)}
-        onPanicLock={() => {
-          if (settings?.hasPassword) handleLogout();
-          else setVaultUnlocked(false);
+        onAskKira={(prompt) => { setKiraInitialPrompt(prompt); setKiraOpen(true); }}
+        onLaunchTool={(tool) => {
+          const actions = {
+            recorder: () => setRecorderOpen(true),
+            scanner: () => setScannerOpen(true),
+            translator: () => setTranslatorOpen(true),
+            converter: () => setConverterOpen(true),
+            video: () => setVideoRecOpen(true),
+            sketch: () => setSketchOpen(true),
+            graph: () => setGraphOpen(true),
+            qr: () => setQrData({ text: '', title: 'Быстрый QR-перенос' })
+          };
+          actions[tool]?.();
         }}
       />
+
+      {duplicatesOpen && <DuplicateFinderModal onClose={() => setDuplicatesOpen(false)} onOpenItem={handleOpenItem} />}
 
       {/* Live Voice Translator Modal */}
       <VoiceTranslatorModal open={translatorOpen} onClose={() => setTranslatorOpen(false)} />

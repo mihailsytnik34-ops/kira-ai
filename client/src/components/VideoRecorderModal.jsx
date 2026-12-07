@@ -4,6 +4,8 @@ import { X, Video, Monitor, Square, Save, Loader2 } from 'lucide-react';
 export function VideoRecorderModal({ open, onClose, onSaveFile }) {
   const [source, setSource] = useState('camera'); // camera | screen
   const [recording, setRecording] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [videoBlob, setVideoBlob] = useState(null);
   const [videoUrl, setVideoUrl] = useState('');
@@ -15,49 +17,61 @@ export function VideoRecorderModal({ open, onClose, onSaveFile }) {
   const recorderRef = useRef(null);
   const chunksRef = useRef([]);
   const timerRef = useRef(null);
+  const sessionRef = useRef(0);
 
-  const cleanupStream = () => {
-    if (timerRef.current) clearInterval(timerRef.current);
-    timerRef.current = null;
-    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-      try {
-        recorderRef.current.stop();
-      } catch {}
+  const stopRecording = () => {
+    const rec = recorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      setStopping(true);
+      rec.stop();
     }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-    setRecording(false);
   };
 
   useEffect(() => {
-    if (!open) {
-      cleanupStream();
-      if (videoUrl) URL.revokeObjectURL(videoUrl);
+    if (!open) return;
+    const session = ++sessionRef.current;
+    return () => {
+      if (sessionRef.current === session) sessionRef.current++;
+      if (timerRef.current) clearInterval(timerRef.current);
+      const rec = recorderRef.current;
+      if (rec && rec.state !== 'inactive') { try { rec.stop(); } catch {} }
+      streamRef.current?.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+      recorderRef.current = null;
+      setStarting(false);
+      setStopping(false);
+      setRecording(false);
       setVideoBlob(null);
       setVideoUrl('');
       setSeconds(0);
       setError('');
-    }
+    };
   }, [open]);
+
+  useEffect(() => () => { if (videoUrl) URL.revokeObjectURL(videoUrl); }, [videoUrl]);
+
+  useEffect(() => {
+    if (recording && liveVideoRef.current && streamRef.current) {
+      liveVideoRef.current.srcObject = streamRef.current;
+      liveVideoRef.current.play().catch(() => {});
+    }
+  }, [recording]);
 
   if (!open) return null;
 
   const startRec = async () => {
     setError('');
+    setStarting(true);
+    const session = sessionRef.current;
+    let stream;
     try {
-      const stream =
+      stream =
         source === 'screen'
           ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true })
           : await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
 
+      if (session !== sessionRef.current) { stream.getTracks().forEach(t => t.stop()); return; }
       streamRef.current = stream;
-      if (liveVideoRef.current) {
-        liveVideoRef.current.srcObject = stream;
-        liveVideoRef.current.play().catch(() => {});
-      }
-
       const rec = new MediaRecorder(stream);
       chunksRef.current = [];
       rec.ondataavailable = (e) => {
@@ -65,9 +79,12 @@ export function VideoRecorderModal({ open, onClose, onSaveFile }) {
       };
       rec.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
+        if (session !== sessionRef.current) return;
+        streamRef.current = null;
+        recorderRef.current = null;
+        setStopping(false);
         const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'video/webm' });
         setVideoBlob(blob);
-        if (videoUrl) URL.revokeObjectURL(videoUrl);
         setVideoUrl(URL.createObjectURL(blob));
         setRecording(false);
         if (timerRef.current) clearInterval(timerRef.current);
@@ -82,7 +99,11 @@ export function VideoRecorderModal({ open, onClose, onSaveFile }) {
       setSeconds(0);
       timerRef.current = setInterval(() => setSeconds((s) => s + 1), 1000);
     } catch (err) {
-      setError('Не удалось запустить запись (проверьте разрешения камеры/экрана).');
+      stream?.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
+      if (session === sessionRef.current) setError(`Не удалось запустить запись: ${err.message}`);
+    } finally {
+      if (session === sessionRef.current) setStarting(false);
     }
   };
 
@@ -91,9 +112,12 @@ export function VideoRecorderModal({ open, onClose, onSaveFile }) {
     setSaving(true);
     try {
       const stamp = new Date().toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }).replace(':', '-');
-      const name = `${source === 'screen' ? 'Экран' : 'Видео-заметка'}-${stamp}.webm`;
+      const ext = videoBlob.type.includes('mp4') ? 'mp4' : 'webm';
+      const name = `${source === 'screen' ? 'Экран' : 'Видео-заметка'}-${stamp}.${ext}`;
       await onSaveFile(new File([videoBlob], name, { type: videoBlob.type || 'video/webm' }));
       onClose();
+    } catch (err) {
+      setError(`Не удалось сохранить запись: ${err.message}`);
     } finally {
       setSaving(false);
     }
@@ -156,17 +180,19 @@ export function VideoRecorderModal({ open, onClose, onSaveFile }) {
             <div className="flex items-center gap-2">
               {recording ? (
                 <button
-                  onClick={cleanupStream}
+                  onClick={stopRecording}
+                  disabled={stopping}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-500 hover:bg-red-600 text-white text-xs font-bold"
                 >
-                  <Square className="w-3.5 h-3.5 fill-current" /> Остановить
+                  <Square className="w-3.5 h-3.5 fill-current" /> {stopping ? 'Остановка...' : 'Остановить'}
                 </button>
               ) : (
                 <button
                   onClick={startRec}
+                  disabled={starting || stopping}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-yd-yellow hover:bg-yd-yellowHover text-zinc-950 text-xs font-bold"
                 >
-                  <Video className="w-3.5 h-3.5" /> Начать запись
+                  <Video className="w-3.5 h-3.5" /> {starting ? 'Запуск...' : 'Начать запись'}
                 </button>
               )}
 

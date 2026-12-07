@@ -106,7 +106,8 @@ export function OrganizerView({
   onOpenTranslator,
   onOpenConverter,
   onOpenVideoRecorder,
-  onOpenGraph
+  onOpenGraph,
+  onOpenDuplicates
 }) {
   const [tab, setTab] = useState('tasks');
   const [tasks, setTasks] = useState(getTasks);
@@ -1094,6 +1095,7 @@ export function OrganizerView({
       {tab === 'tools' && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {[
+            { title: 'Поиск дубликатов', desc: 'Сравнение содержимого файлов по SHA-256 без автоматического удаления.', icon: Copy, onClick: onOpenDuplicates },
             { title: 'Диктофон + Whisper ИИ', desc: 'Запись голоса и точная расшифровка через Groq Whisper Large v3.', icon: Mic, onClick: onOpenRecorder },
             { title: 'Живой голосовой переводчик', desc: 'Мгновенный перевод речи RU ↔ EN/DE/ES/TR/FR/ZH с озвучкой.', icon: Languages, onClick: onOpenTranslator },
             { title: 'Скан документов + подпись', desc: 'Скан с камеры с осветлением и наложением личной подписи.', icon: ScanLine, onClick: onOpenScanner },
