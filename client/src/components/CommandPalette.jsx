@@ -45,17 +45,11 @@ export function CommandPalette({
 
   useEffect(() => {
     const onKey = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        if (open) onClose();
-        else onLaunchTool('open-palette');
-      } else if (e.key === 'Escape' && open) {
-        onClose();
-      }
+      if (e.key === 'Escape' && open) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose, onLaunchTool]);
+  }, [open, onClose]);
 
   if (!open) return null;
 

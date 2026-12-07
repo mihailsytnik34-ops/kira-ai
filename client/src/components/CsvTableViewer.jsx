@@ -1,30 +1,14 @@
 import React, { useState, useMemo } from 'react';
 import { Plus, Save, Search, Loader2, ArrowUpDown } from 'lucide-react';
 
-function parseCsv(text) {
-  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n').filter((l) => l.length > 0);
-  const sep = lines[0]?.includes(';') && !lines[0]?.includes(',') ? ';' : ',';
-  return lines.map((line) => line.split(sep).map((c) => c.replace(/^"|"$/g, '')));
-}
-
-function serializeCsv(rows) {
-  return rows
-    .map((r) =>
-      r
-        .map((cell) => {
-          const s = String(cell ?? '');
-          return s.includes(',') || s.includes('"') || s.includes('\n') ? `"${s.replace(/"/g, '""')}"` : s;
-        })
-        .join(',')
-    )
-    .join('\n');
-}
+import { parseCsv, serializeCsv } from '../utils/csv';
 
 export function CsvTableViewer({ content, onSave }) {
-  const [rows, setRows] = useState(() => {
-    const parsed = parseCsv(content);
-    return parsed.length ? parsed : [['Колонка 1', 'Колонка 2'], ['', '']];
+  const [parsed] = useState(() => {
+    try { return { rows: parseCsv(content), error: '' }; }
+    catch (error) { return { rows: [], error: error.message }; }
   });
+  const [rows, setRows] = useState(() => parsed.rows.length ? parsed.rows : [['Колонка 1', 'Колонка 2'], ['', '']]);
   const [query, setQuery] = useState('');
   const [sortCol, setSortCol] = useState(-1);
   const [sortAsc, setSortAsc] = useState(true);
@@ -63,6 +47,8 @@ export function CsvTableViewer({ content, onSave }) {
       setSaving(false);
     }
   };
+
+  if (parsed.error) return <div role="alert" className="p-4 text-red-400">Не удалось открыть CSV: {parsed.error}. Откройте файл в текстовом режиме для исправления.</div>;
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden bg-zinc-950 text-zinc-100">

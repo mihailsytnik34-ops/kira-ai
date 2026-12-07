@@ -81,6 +81,7 @@ export function PasswordVault({ decoyMode = false }) {
 
   return (
     <div className="space-y-4">
+      <p role="alert" className="text-xs text-amber-600 dark:text-amber-400">Пароли и данные карт хранятся в браузере без шифрования. PIN скрывает интерфейс, но не защищает данные от доступа к устройству или браузеру.</p>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />

@@ -507,12 +507,12 @@ export function getFileVersions(fileId) {
 }
 
 export function pushFileVersion(fileId, content, note = '') {
-  if (!fileId) return;
+  if (!fileId || String(content || '').length > 60000) return;
   const all = readJson(KEYS.versions, {});
   const list = Array.isArray(all[fileId]) ? all[fileId] : [];
   if (list[0]?.content === content) return;
   all[fileId] = [
-    { id: uid('ver'), savedAt: Date.now(), content: String(content || '').slice(0, 60000), note },
+    { id: uid('ver'), savedAt: Date.now(), content: String(content || ''), note },
     ...list
   ].slice(0, 10);
   writeJson(KEYS.versions, all);

@@ -23,6 +23,7 @@ export async function convertOrStripImageBlob(blob, { format = 'image/jpeg', qua
   canvas.width = img.width;
   canvas.height = img.height;
   const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Не удалось обработать изображение в этом браузере');
   if (format === 'image/jpeg') {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -30,6 +31,7 @@ export async function convertOrStripImageBlob(blob, { format = 'image/jpeg', qua
   ctx.drawImage(img, 0, 0);
 
   const outBlob = await new Promise((resolve) => canvas.toBlob(resolve, format, quality));
+  if (!outBlob || outBlob.type !== format) throw new Error('Этот формат изображения не поддерживается браузером');
   const ext = format === 'image/png' ? 'png' : format === 'image/webp' ? 'webp' : 'jpg';
   const base = fileName.replace(/\.[^.]+$/, '');
   return new File([outBlob], `${base}.${ext}`, { type: format });

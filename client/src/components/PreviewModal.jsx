@@ -200,8 +200,9 @@ export function PreviewModal({
     const nextText = overrideContent !== null ? overrideContent : textContent;
     setSaving(true);
     try {
-      // Save Time Machine version snapshot before overwriting
-      pushFileVersion(item.id, textContent, 'Сохранение');
+      // Snapshot the persisted content, not the edited draft.
+      const previous = await api.getTextContent(item.id);
+      pushFileVersion(item.id, previous.content, 'До сохранения');
       setVersions(getFileVersions(item.id));
       const res = await api.saveTextContent(item.id, nextText);
       setTextContent(nextText);
@@ -582,7 +583,7 @@ export function PreviewModal({
                   </div>
                 </div>
               ) : isCsv && csvTableMode ? (
-                <CsvTableViewer content={textContent} onSave={(csvStr) => handleSave(csvStr)} />
+                <CsvTableViewer key={item.id} content={textContent} onSave={(csvStr) => handleSave(csvStr)} />
               ) : editing ? (
                 <textarea value={textContent} onChange={(e) => setTextContent(e.target.value)} autoFocus spellCheck={false} className="flex-1 w-full p-5 sm:p-6 bg-zinc-950 text-zinc-100 font-mono text-sm leading-relaxed outline-none resize-none" />
               ) : isMarkdown ? (

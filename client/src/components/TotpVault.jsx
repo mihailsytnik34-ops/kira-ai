@@ -12,6 +12,7 @@ export function TotpVault({ decoyMode = false }) {
   const [account, setAccount] = useState('');
   const [secret, setSecret] = useState('');
   const [copiedId, setCopiedId] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
     if (!decoyMode) setAccounts(getTotpAccounts());
@@ -25,9 +26,13 @@ export function TotpVault({ decoyMode = false }) {
       const map = {};
       let rem = 30 - (Math.floor(Date.now() / 1000) % 30);
       for (const acc of list) {
-        const res = await generateTotpCode(acc.secret);
-        map[acc.id] = res.code;
-        rem = res.remaining;
+        try {
+          const res = await generateTotpCode(acc.secret);
+          map[acc.id] = res.code;
+          rem = res.remaining;
+        } catch {
+          map[acc.id] = '------';
+        }
       }
       if (active) {
         setCodes(map);
@@ -54,8 +59,9 @@ export function TotpVault({ decoyMode = false }) {
 
   const handleAdd = (e) => {
     e.preventDefault();
-    const parsed = parseOtpAuthUri(secret);
-    if (!parsed.secret) return;
+    let parsed;
+    try { parsed = parseOtpAuthUri(secret); } catch (err) { setError(err.message); return; }
+    setError('');
     addTotpAccount({
       issuer: issuer.trim() || parsed.issuer || 'Сервис',
       account: account.trim() || parsed.account || '',
@@ -70,6 +76,7 @@ export function TotpVault({ decoyMode = false }) {
 
   return (
     <div className="space-y-4">
+      <p role="alert" className="text-xs text-amber-600 dark:text-amber-400">Секреты 2FA хранятся в браузере без шифрования. PIN скрывает интерфейс, но не защищает данные от доступа к устройству или браузеру.</p>
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs text-zinc-500">
           Встроенный 2FA-аутентификатор (как Google Authenticator) · Обновление через <b className="text-yd-yellow">{remaining}с</b>
@@ -111,6 +118,7 @@ export function TotpVault({ decoyMode = false }) {
             placeholder="Секретный Base32 ключ (напр. JBSWY3DPEHPK3PXP) или otpauth://..."
             className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 outline-none"
           />
+          {error && <p role="alert" className="text-xs text-red-500">{error}</p>}
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setAdding(false)} className="px-3 py-1.5 rounded-xl bg-zinc-200 dark:bg-zinc-800 text-xs">
               Отмена

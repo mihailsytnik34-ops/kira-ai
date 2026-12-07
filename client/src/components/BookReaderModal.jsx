@@ -37,6 +37,7 @@ async function parseBookBlob(blob, fileName) {
 export function BookReaderView({ item, blobUrl, onDiscussWithKira }) {
   const [book, setBook] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [fontSize, setFontSize] = useState(16);
   const [paper, setPaper] = useState('night'); // night | sepia | light
   const scrollRef = useRef(null);
@@ -46,8 +47,10 @@ export function BookReaderView({ item, blobUrl, onDiscussWithKira }) {
     if (!blobUrl || !item) return;
     let active = true;
     setLoading(true);
+    setBook(null);
+    setError('');
     fetch(blobUrl)
-      .then((r) => r.blob())
+      .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.blob(); })
       .then((b) => parseBookBlob(b, item.name))
       .then((parsed) => {
         if (!active) return;
@@ -57,6 +60,7 @@ export function BookReaderView({ item, blobUrl, onDiscussWithKira }) {
           if (scrollRef.current && saved > 0) scrollRef.current.scrollTop = saved;
         }, 80);
       })
+      .catch((err) => { if (active) setError(`Не удалось открыть книгу: ${err.message}`); })
       .finally(() => active && setLoading(false));
     return () => {
       active = false;
@@ -123,6 +127,8 @@ export function BookReaderView({ item, blobUrl, onDiscussWithKira }) {
           <div className="py-16 flex items-center justify-center gap-2 text-sm text-zinc-400">
             <Loader2 className="w-5 h-5 animate-spin text-yd-yellow" /> Открытие книги...
           </div>
+        ) : error ? (
+          <p role="alert" className="text-red-500">{error}</p>
         ) : (
           (book?.paragraphs || []).map((p, idx) => (
             <p key={idx} className="indent-6">
